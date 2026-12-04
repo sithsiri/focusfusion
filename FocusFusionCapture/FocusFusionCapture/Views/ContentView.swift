@@ -1,0 +1,259 @@
+import SwiftUI
+
+struct ContentView: View {
+    @StateObject private var coordinator = CameraSessionCoordinator()
+    @State private var showBundleSheet = false
+    @State private var showLogsSheet = false
+    @State private var shareBundle: SavedSceneBundle?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            CameraPreviewView(session: coordinator.session)
+                .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                hudPanel
+                Spacer()
+                controlsPanel
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .task {
+            await coordinator.start()
+        }
+        .sheet(isPresented: $showBundleSheet) {
+            BundleListView(
+                bundles: coordinator.savedBundles,
+                onRefresh: { coordinator.refreshSavedBundles() }
+            )
+        }
+        .sheet(isPresented: $showLogsSheet) {
+            DiagnosticsLogSheet(
+                probe: coordinator.probeDiagnostics,
+                logs: coordinator.logMessages
+            )
+        }
+        .sheet(item: $shareBundle) { bundle in
+            ShareSheet(activityItems: [bundle.url])
+        }
+    }
+
+    private var hudPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("FocusFusion Spike")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    showLogsSheet = true
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(.white.opacity(0.15), in: Circle())
+                }
+            }
+
+            HStack(spacing: 8) {
+                statusPill(
+                    title: "Mode",
+                    value: coordinator.probeDiagnostics == nil ? "probing" : coordinator.captureMode.rawValue,
+                    tint: coordinator.captureMode == .singleSession ? .green : .orange
+                )
+
+                statusPill(
+                    title: "AE/AWB",
+                    value: coordinator.isAEAWBLocked ? "LOCKED" : "Auto",
+                    tint: coordinator.isAEAWBLocked ? .blue : .gray
+                )
+            }
+
+            if let probe = coordinator.probeDiagnostics {
+                Text(
+                    "Probe: lock=\(probe.lidarDeviceSupportsLockedFocus ? "Y" : "N") " +
+                    "moved=\(probe.lidarLensPositionMoved ? "Y" : "N") " +
+                    "depth=\(probe.concurrentDepthActive ? "Y" : "N")"
+                )
+                .font(.caption.monospaced())
+                .foregroundStyle(.white.opacity(0.9))
+            }
+
+            if let exp = coordinator.lockedExposure, let wb = coordinator.lockedWhiteBalance {
+                Text(
+                    String(
+                        format: "Locked: %.4fs ISO %.0f | WB (%.2f, %.2f, %.2f)",
+                        exp.durationSeconds,
+                        exp.iso,
+                        wb.redGain,
+                        wb.greenGain,
+                        wb.blueGain
+                    )
+                )
+                .font(.caption2.monospaced())
+                .foregroundStyle(.white.opacity(0.85))
+            }
+
+            Text(coordinator.phase.statusLabel)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(statusTextColor)
+
+            if case let .sweeping(current, total) = coordinator.phase {
+                ProgressView(value: Double(current), total: Double(max(total, 1)))
+                    .tint(.yellow)
+            }
+
+            if let lastSceneId = coordinator.lastExportedSceneId {
+                HStack(spacing: 8) {
+                    Text("Last: \(lastSceneId)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                    Spacer()
+                    if let bundle = coordinator.lastSavedBundle {
+                        Button("Export") {
+                            shareBundle = bundle
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var controlsPanel: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Stepper(
+                    value: $coordinator.frameCount,
+                    in: DiopterSchedule.minFrameCount...DiopterSchedule.maxFrameCount
+                ) {
+                    Text("Frames: \(coordinator.frameCount) (\(String(format: "%.1f–%.1f D", coordinator.nearDiopter, coordinator.farDiopter)))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white)
+                }
+                .disabled(coordinator.phase.isBusy)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+
+            HStack(spacing: 16) {
+                Button {
+                    coordinator.refreshSavedBundles()
+                    showBundleSheet = true
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "folder")
+                            .font(.title3)
+                        Text("Bundles (\(coordinator.savedBundles.count))")
+                            .font(.caption2)
+                    }
+                    .frame(width: 78, height: 56)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                Button {
+                    coordinator.triggerCapture()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .strokeBorder(.white, lineWidth: 3)
+                            .frame(width: 70, height: 70)
+                        Circle()
+                            .fill(coordinator.phase == .ready || isFailedPhase ? Color.red : Color.gray)
+                            .frame(width: 58, height: 58)
+                    }
+                }
+                .disabled(!canTriggerCapture)
+
+                Spacer()
+                    .frame(width: 78)
+            }
+        }
+    }
+
+    private var isFailedPhase: Bool {
+        if case .failed = coordinator.phase { return true }
+        return false
+    }
+
+    private var canTriggerCapture: Bool {
+        switch coordinator.phase {
+        case .ready, .failed:
+            return coordinator.probeDiagnostics != nil
+        default:
+            return false
+        }
+    }
+
+    private var statusTextColor: Color {
+        switch coordinator.phase {
+        case .ready:
+            return .green
+        case .failed:
+            return .red
+        default:
+            return .yellow
+        }
+    }
+
+    private func statusPill(title: String, value: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Text("\(title):")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.75))
+            Text(value)
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.45), in: Capsule())
+    }
+}
+
+private struct DiagnosticsLogSheet: View {
+    let probe: ProbeDiagnostics?
+    let logs: [String]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let probe {
+                    Section("Hardware Capability Probe") {
+                        LabeledContent("Locked Mode", value: "\(probe.supportsLockedMode)")
+                        LabeledContent("Custom LensPos", value: "\(probe.supportsCustomLensPosition)")
+                        LabeledContent("Lens Moved", value: "\(probe.lidarLensPositionMoved)")
+                        LabeledContent("Depth Active", value: "\(probe.concurrentDepthActive)")
+                        LabeledContent("Selected Mode", value: probe.selectedMode.rawValue)
+                        Text(probe.notes)
+                            .font(.caption.monospaced())
+                    }
+                }
+                Section("Session Logs") {
+                    ForEach(Array(logs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption2.monospaced())
+                    }
+                }
+            }
+            .navigationTitle("Diagnostics")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
