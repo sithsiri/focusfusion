@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "focusfusion-dff"
 version = "0.1.0"
-description = "Classical Depth-from-Focus (DfF) and LiDAR metric calibration prototype for FocusFusion"
+description = "Classical Depth-from-Focus (DfF), LiDAR calibration, and Track B depth/3D benchmark harness for FocusFusion"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26",
@@ -15,6 +15,23 @@ dependencies = [
     "pillow>=10.0",
     "matplotlib>=3.8",
 ]
+
+[project.optional-dependencies]
+bench = [
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "transformers>=4.46",
+    "timm>=0.9",
+    "accelerate>=0.30",
+    "huggingface_hub>=0.24",
+]
+coreml = [
+    "coremltools>=7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["focusfusion_dff*", "focusfusion_eval*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
