@@ -11,7 +11,7 @@ Before scaling FocusFusion to a full multi-scene evaluation dataset, we need to 
   - `rgb_only`: marked RGB image + question.
   - `visual_colormap`: marked RGB + Turbo-colorized depth map (or side-by-side composite for single-image VLMs) with an explicit min/max meter legend + question.
   - `metric_prompt`: marked RGB image + compact structured text grounding (`[1]: 0.84m, [2]: 1.42m` from the active depth source) + question.
-- **Quantized On-Device VLM Runner & Staged Memory Lifecycle**: Integrate a 4-bit 0.5B–1.5B on-device VLM runner (primary candidate: Apple `FastVLM-0.5B` / `FastVLM-1.5B` via `mlx-swift` or CoreML; fallback: `SmolVLM2`) behind a unified runner interface, enforcing staged memory handoff (unloading camera session and focal-stack buffers before loading VLM weights, and explicitly unloading weights and purging Metal/framework caches between runs).
+- **Quantized On-Device VLM Runner & Staged Memory Lifecycle**: Use `SmolVLM2-500M` 4-bit via `mlx-swift` as the primary on-device runner behind a unified interface, enforcing staged memory handoff (unloading camera session and focal-stack buffers before loading VLM weights, and explicitly unloading weights and purging Metal/framework caches between runs). Defer FastVLM until a compatible 4-bit checkpoint/backend is validated; the current MLX checkpoint crashes during quantization before inference.
 - **Hardware Telemetry & Scene Bundle Export**: Record TTFT (ms), decode speed (tok/s), total inference latency (ms), physical memory footprint (`phys_footprint` MB) and available memory (`os_proc_available_memory` MB), and `ProcessInfo.thermalState` into `ondevice_vlm_runs.json` inside the Scene Bundle.
 
 ## Capabilities
@@ -25,4 +25,4 @@ Before scaling FocusFusion to a full multi-scene evaluation dataset, we need to 
 
 - **Scene Bundle v1 Artifacts**: Builds on `01-capture-hardware-spike` and `02-classical-dff-calibration` by reading reference RGB, LiDAR depth, and `dff_depth.bin`, and writing `som_markers.json` and `ondevice_vlm_runs.json` into the active Scene Bundle directory.
 - **iOS Lifecycle & Memory Budget**: Coordinates capture (`AVCaptureSession`) and DfF buffer teardown prior to VLM weight loading to keep iPhone 13 Pro peak memory safely below the ~3–3.5 GB Jetsam limit.
-- **Dependencies & Instrumentation**: Adds `mlx-swift` / CoreML 4-bit model runner dependencies (with `SmolVLM2` fallback adapter) and Mach/iOS telemetry (`os_proc_available_memory`, `task_vm_info`, `ProcessInfo.thermalState`).
+- **Dependencies & Instrumentation**: Uses the `mlx-swift` 4-bit SmolVLM2 runner and Mach/iOS telemetry (`os_proc_available_memory`, `task_vm_info`, `ProcessInfo.thermalState`). FastVLM integration is deferred pending a compatible checkpoint or backend.

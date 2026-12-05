@@ -11,10 +11,10 @@ Hand-held Depth-from-Focus (DfF) produces metric depth directly from focal sweep
   1. On-device classical DfF (`dff_depth.bin` from `02`).
   2. Offline neural DfF (pretrained DFV, FocusMamba, or AiF-DepthNet over exported `rgb_frames/` focal stacks).
   3. Relative Monocular Depth Foundation Models (e.g., Depth Anything V2 Small/Large) evaluated with raw/median-scaled and affine least-squares alignment.
-  4. Metric Monocular Depth Foundation Models (e.g., Apple Depth Pro using saved `cameraIntrinsicMatrix`).
-- Add stratified 2D depth metrics (`AbsRel`, `SqRel`, `RMSE`, `RMSE_log`, `delta < 1.25 / 1.25^2 / 1.25^3`) against `lidar_confidence >= 1` and `== 2`, plus range (`<0.5m` vs `0.5-3.0m`) and failure-mode breakdowns (low-texture surfaces, handheld motion).
-- Add 3D point-cloud back-projection via `cameraIntrinsicMatrix`, Chamfer Distance and F-score evaluation against LiDAR point clouds, and inspectable `.ply` exports.
-- Export standardized `mono_fm_depth.bin` (float32 meters) back into each Scene Bundle for Track A VQA evaluation alongside CSV/JSON summary tables and comparison plots.
+  4. Metric Monocular Depth Foundation Models (e.g., Apple Depth Pro using saved `intrinsics.rgb`).
+- Add stratified 2D depth metrics (`AbsRel`, `SqRel`, `RMSE`, `RMSE_log`, `delta < 1.25 / 1.25^2 / 1.25^3`) against `lidar_confidence >= 1` and `== 2` projected onto the RGB grid via `intrinsics.lidar` and `intrinsics.rgb`, plus range (`<0.5m` vs `0.5-3.0m`) and failure-mode breakdowns (low-texture surfaces, handheld motion).
+- Add 3D point-cloud back-projection via `intrinsics.rgb` (and `intrinsics.lidar` for the native LiDAR reference cloud), Chamfer Distance and F-score evaluation against LiDAR point clouds, and inspectable `.ply` exports.
+- Export standardized `mono_fm_depth.bin` (float32 meters aligned to the `(H_rgb, W_rgb)` RGB reference grid matching `dff_depth.bin`) back into each Scene Bundle for Track A VQA evaluation alongside CSV/JSON summary tables and comparison plots.
 - Optionally profile CoreML Depth Anything V2 Small on iPhone 13 Pro for latency, peak RAM, and thermal state comparison against on-device classical DfF.
 
 ## Capabilities

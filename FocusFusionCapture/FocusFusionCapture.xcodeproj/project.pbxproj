@@ -26,9 +26,28 @@
 		A10000170000000000000001 /* DffShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* DffShaders.metal */; };
 		A10000180000000000000001 /* DepthComparisonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000190000000000000001 /* DepthComparisonView.swift */; };
 		A10000190000000000000001 /* calibration_lut.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000200000000000000001 /* calibration_lut.json */; };
+		A10000200000000000000001 /* SceneBundleV1Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000210000000000000001 /* SceneBundleV1Input.swift */; };
+		A10000210000000000000001 /* SoMMarkerRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000220000000000000001 /* SoMMarkerRenderer.swift */; };
+		A10000220000000000000001 /* TurboDepthColorizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000230000000000000001 /* TurboDepthColorizer.swift */; };
+		A10000230000000000000001 /* DepthPromptFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000240000000000000001 /* DepthPromptFormatter.swift */; };
+		A10000240000000000000001 /* HardwareTelemetryMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000250000000000000001 /* HardwareTelemetryMonitor.swift */; };
+		A10000250000000000000001 /* OnDeviceVLMRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000260000000000000001 /* OnDeviceVLMRunner.swift */; };
+		A10000260000000000000001 /* VLMRunLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000270000000000000001 /* VLMRunLogStore.swift */; };
+		A10000270000000000000001 /* MLXVLMEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000280000000000000001 /* MLXVLMEngine.swift */; };
+		A10000280000000000000001 /* MLXFastVLMRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000290000000000000001 /* MLXFastVLMRunner.swift */; };
+		A10000290000000000000001 /* MLXSmolVLM2Runner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000300000000000000001 /* MLXSmolVLM2Runner.swift */; };
+		A10000300000000000000001 /* VQAWorkflowCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000310000000000000001 /* VQAWorkflowCoordinator.swift */; };
+		A10000310000000000000001 /* SoMAnnotationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000320000000000000001 /* SoMAnnotationView.swift */; };
+		A10000320000000000000001 /* VQAEvaluationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000330000000000000001 /* VQAEvaluationView.swift */; };
+		A20000040000000000000001 /* OnDeviceVLMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* OnDeviceVLMTests.swift */; };
 		A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* FocusFusionCaptureTests.swift */; };
 		A20000020000000000000001 /* DffPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* DffPipelineTests.swift */; };
 		A20000030000000000000001 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = B20000030000000000000001 /* Fixtures */; };
+		A30000010000000000000001 /* MLXVLM in Frameworks */ = {isa = PBXBuildFile; productRef = P30000010000000000000001 /* MLXVLM */; };
+		A30000020000000000000001 /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = P30000020000000000000001 /* MLXLMCommon */; };
+		A30000030000000000000001 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = P30000030000000000000001 /* MLX */; };
+		A30000040000000000000001 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = P30000040000000000000001 /* HuggingFace */; };
+		A30000050000000000000001 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = P30000050000000000000001 /* Tokenizers */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -63,6 +82,20 @@
 		B10000180000000000000001 /* DffShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = DffShaders.metal; sourceTree = "<group>"; };
 		B10000190000000000000001 /* DepthComparisonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthComparisonView.swift; sourceTree = "<group>"; };
 		B10000200000000000000001 /* calibration_lut.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = calibration_lut.json; sourceTree = "<group>"; };
+		B10000210000000000000001 /* SceneBundleV1Input.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneBundleV1Input.swift; sourceTree = "<group>"; };
+		B10000220000000000000001 /* SoMMarkerRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoMMarkerRenderer.swift; sourceTree = "<group>"; };
+		B10000230000000000000001 /* TurboDepthColorizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurboDepthColorizer.swift; sourceTree = "<group>"; };
+		B10000240000000000000001 /* DepthPromptFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthPromptFormatter.swift; sourceTree = "<group>"; };
+		B10000250000000000000001 /* HardwareTelemetryMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareTelemetryMonitor.swift; sourceTree = "<group>"; };
+		B10000260000000000000001 /* OnDeviceVLMRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVLMRunner.swift; sourceTree = "<group>"; };
+		B10000270000000000000001 /* VLMRunLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLMRunLogStore.swift; sourceTree = "<group>"; };
+		B10000280000000000000001 /* MLXVLMEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MLXVLMEngine.swift; sourceTree = "<group>"; };
+		B10000290000000000000001 /* MLXFastVLMRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MLXFastVLMRunner.swift; sourceTree = "<group>"; };
+		B10000300000000000000001 /* MLXSmolVLM2Runner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MLXSmolVLM2Runner.swift; sourceTree = "<group>"; };
+		B10000310000000000000001 /* VQAWorkflowCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VQAWorkflowCoordinator.swift; sourceTree = "<group>"; };
+		B10000320000000000000001 /* SoMAnnotationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoMAnnotationView.swift; sourceTree = "<group>"; };
+		B10000330000000000000001 /* VQAEvaluationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VQAEvaluationView.swift; sourceTree = "<group>"; };
+		B20000040000000000000001 /* OnDeviceVLMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVLMTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* FocusFusionCaptureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FocusFusionCaptureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* FocusFusionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusFusionCaptureTests.swift; sourceTree = "<group>"; };
 		B20000020000000000000001 /* DffPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffPipelineTests.swift; sourceTree = "<group>"; };
@@ -74,6 +107,11 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A30000010000000000000001 /* MLXVLM in Frameworks */,
+				A30000020000000000000001 /* MLXLMCommon in Frameworks */,
+				A30000030000000000000001 /* MLX in Frameworks */,
+				A30000040000000000000001 /* HuggingFace in Frameworks */,
+				A30000050000000000000001 /* Tokenizers in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -105,6 +143,7 @@
 				G10000030000000000000001 /* Capture */,
 				G10000040000000000000001 /* Views */,
 				G10000050000000000000001 /* DfF */,
+				G10000070000000000000001 /* VLM */,
 				G10000060000000000000001 /* Resources */,
 			);
 			path = FocusFusionCapture;
@@ -138,8 +177,28 @@
 				B10000100000000000000001 /* BundleListView.swift */,
 				B10000110000000000000001 /* ContentView.swift */,
 				B10000190000000000000001 /* DepthComparisonView.swift */,
+				B10000320000000000000001 /* SoMAnnotationView.swift */,
+				B10000330000000000000001 /* VQAEvaluationView.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		G10000070000000000000001 /* VLM */ = {
+			isa = PBXGroup;
+			children = (
+				B10000210000000000000001 /* SceneBundleV1Input.swift */,
+				B10000220000000000000001 /* SoMMarkerRenderer.swift */,
+				B10000230000000000000001 /* TurboDepthColorizer.swift */,
+				B10000240000000000000001 /* DepthPromptFormatter.swift */,
+				B10000250000000000000001 /* HardwareTelemetryMonitor.swift */,
+				B10000260000000000000001 /* OnDeviceVLMRunner.swift */,
+				B10000270000000000000001 /* VLMRunLogStore.swift */,
+				B10000280000000000000001 /* MLXVLMEngine.swift */,
+				B10000290000000000000001 /* MLXFastVLMRunner.swift */,
+				B10000300000000000000001 /* MLXSmolVLM2Runner.swift */,
+				B10000310000000000000001 /* VQAWorkflowCoordinator.swift */,
+			);
+			path = VLM;
 			sourceTree = "<group>";
 		};
 		G10000050000000000000001 /* DfF */ = {
@@ -168,6 +227,7 @@
 			children = (
 				B20000010000000000000001 /* FocusFusionCaptureTests.swift */,
 				B20000020000000000000001 /* DffPipelineTests.swift */,
+				B20000040000000000000001 /* OnDeviceVLMTests.swift */,
 				B20000030000000000000001 /* Fixtures */,
 			);
 			path = FocusFusionCaptureTests;
@@ -198,6 +258,13 @@
 			dependencies = (
 			);
 			name = FocusFusionCapture;
+			packageProductDependencies = (
+				P30000010000000000000001 /* MLXVLM */,
+				P30000020000000000000001 /* MLXLMCommon */,
+				P30000030000000000000001 /* MLX */,
+				P30000040000000000000001 /* HuggingFace */,
+				P30000050000000000000001 /* Tokenizers */,
+			);
 			productName = FocusFusionCapture;
 			productReference = B10000000000000000000001 /* FocusFusionCapture.app */;
 			productType = "com.apple.product-type.application";
@@ -248,6 +315,12 @@
 				Base,
 			);
 			mainGroup = G00000000000000000000001;
+			packageReferences = (
+				R30000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
+				R30000020000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */,
+				R30000030000000000000001 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
+				R30000040000000000000001 /* XCRemoteSwiftPackageReference "swift-transformers" */,
+			);
 			productRefGroup = G30000010000000000000001 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -300,6 +373,19 @@
 				A10000160000000000000001 /* DepthMetricsAndPreview.swift in Sources */,
 				A10000170000000000000001 /* DffShaders.metal in Sources */,
 				A10000180000000000000001 /* DepthComparisonView.swift in Sources */,
+				A10000200000000000000001 /* SceneBundleV1Input.swift in Sources */,
+				A10000210000000000000001 /* SoMMarkerRenderer.swift in Sources */,
+				A10000220000000000000001 /* TurboDepthColorizer.swift in Sources */,
+				A10000230000000000000001 /* DepthPromptFormatter.swift in Sources */,
+				A10000240000000000000001 /* HardwareTelemetryMonitor.swift in Sources */,
+				A10000250000000000000001 /* OnDeviceVLMRunner.swift in Sources */,
+				A10000260000000000000001 /* VLMRunLogStore.swift in Sources */,
+				A10000270000000000000001 /* MLXVLMEngine.swift in Sources */,
+				A10000280000000000000001 /* MLXFastVLMRunner.swift in Sources */,
+				A10000290000000000000001 /* MLXSmolVLM2Runner.swift in Sources */,
+				A10000300000000000000001 /* VQAWorkflowCoordinator.swift in Sources */,
+				A10000310000000000000001 /* SoMAnnotationView.swift in Sources */,
+				A10000320000000000000001 /* VQAEvaluationView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -309,6 +395,7 @@
 			files = (
 				A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */,
 				A20000020000000000000001 /* DffPipelineTests.swift in Sources */,
+				A20000040000000000000001 /* OnDeviceVLMTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -336,7 +423,7 @@
 				ENABLE_TESTABILITY = YES;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_OPTIMIZATION_LEVEL = 0;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -357,7 +444,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
@@ -484,6 +571,69 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		R30000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ml-explore/mlx-swift-lm";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 3.33.0;
+			};
+		};
+		R30000020000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ml-explore/mlx-swift";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.33.0;
+			};
+		};
+		R30000030000000000000001 /* XCRemoteSwiftPackageReference "swift-huggingface" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/huggingface/swift-huggingface";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
+		R30000040000000000000001 /* XCRemoteSwiftPackageReference "swift-transformers" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/huggingface/swift-transformers";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.4.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P30000010000000000000001 /* MLXVLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = R30000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXVLM;
+		};
+		P30000020000000000000001 /* MLXLMCommon */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = R30000010000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXLMCommon;
+		};
+		P30000030000000000000001 /* MLX */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = R30000020000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLX;
+		};
+		P30000040000000000000001 /* HuggingFace */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = R30000030000000000000001 /* XCRemoteSwiftPackageReference "swift-huggingface" */;
+			productName = HuggingFace;
+		};
+		P30000050000000000000001 /* Tokenizers */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = R30000040000000000000001 /* XCRemoteSwiftPackageReference "swift-transformers" */;
+			productName = Tokenizers;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = D10000010000000000000001 /* Project object */;
 }

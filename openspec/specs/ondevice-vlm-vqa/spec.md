@@ -1,10 +1,10 @@
-# Spec Delta
+# ondevice-vlm-vqa Specification
 
 ## Purpose
 
 Defines on-device Set-of-Mark spatial VQA prompting, depth-encoding formatters across RGB-only, DfF, and LiDAR sources, Jetsam-safe staged 4-bit VLM execution on iPhone 13 Pro, and hardware telemetry logging to the Scene Bundle.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Set-of-Mark Spatial Grounding and Persistence
 The system SHALL allow users to place, remove, or load numbered spatial markers (`[1]`, `[2]`, ...) on a Scene Bundle reference RGB image, render high-contrast marker overlays, sample local `DfF` and `LiDAR` depths in meters within a configured patch radius, and persist `som_markers.json` without performing ungrounded natural-language entity resolution.
@@ -41,7 +41,7 @@ The system SHALL format VLM inputs for three encoding conditions (`rgb_only`, `v
 - **THEN** the formatter fails before inference with a typed configuration error describing the missing or incompatible depth source
 
 ### Requirement: Quantized On-Device VLM Runner and Staged Memory Lifecycle
-The system MUST execute a 4-bit quantized 0.5B–1.5B VLM (`FastVLM-0.5B` or `FastVLM-1.5B` primary via `mlx-swift` or CoreML, with `SmolVLM2` fallback) only after capture and focal-stack buffers are released, and SHALL unload weights and purge caches between runs to remain below the iPhone 13 Pro Jetsam ceiling.
+The system MUST execute `SmolVLM2-500M` with 4-bit weights via `mlx-swift` as the primary on-device VLM only after capture and focal-stack buffers are released, and SHALL unload weights and purge caches between runs to remain below the iPhone 13 Pro Jetsam ceiling. FastVLM is deferred from this change unless a compatible 4-bit checkpoint/backend is validated.
 
 #### Scenario: Pre-load memory gating and staged buffer release
 - **WHEN** an inference run is requested after capture or DfF calibration

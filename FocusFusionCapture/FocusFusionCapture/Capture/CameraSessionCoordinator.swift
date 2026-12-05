@@ -30,7 +30,14 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private let videoOutput = AVCaptureVideoDataOutput()
     private let depthOutput = AVCaptureDepthDataOutput()
     private let streamBuffer = StreamSyncState()
-    private lazy var metalDffPipeline: MetalDffPipeline? = try? MetalDffPipeline()
+    private var cachedMetalDffPipeline: MetalDffPipeline?
+
+    private func getOrCreateMetalDffPipeline() -> MetalDffPipeline? {
+        if cachedMetalDffPipeline == nil {
+            cachedMetalDffPipeline = try? MetalDffPipeline()
+        }
+        return cachedMetalDffPipeline
+    }
 
     private var activeDevice: AVCaptureDevice?
     private var wideDevice: AVCaptureDevice?
@@ -130,7 +137,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             guard let lut = CalibrationLUT.loadBundledDefault() else {
                 throw DffPipelineError.invalidCalibrationDomain
             }
-            guard let pipeline = metalDffPipeline else {
+            guard let pipeline = getOrCreateMetalDffPipeline() else {
                 throw DffPipelineError.metalUnavailable("Metal pipeline unavailable")
             }
             reconstructionResult = try await Task.detached(priority: .userInitiated) {
@@ -398,7 +405,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             appendLog("Exported \(saved.id) (\(saved.frameCount ?? 0) frames)")
 
             // 4b. Run On-Device Classical DfF in Metal/Accelerate, export dff_depth.bin, and immediately drop stack buffers.
-            if let pipeline = metalDffPipeline {
+            if let pipeline = getOrCreateMetalDffPipeline() {
                 phase = .runningDfF
                 let capturedLumas = sweepLumas
                 let capturedLens = sweepActualLens
@@ -948,6 +955,41 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     }
 }
 
+// MARK: - Staged VLM Memory Handoff
+
+extension CameraSessionCoordinator: CaptureBufferReleasing {
+    var areCaptureAndDffBuffersReleased: Bool {
+        !session.isRunning && cachedMetalDffPipeline == nil && lastDepthPreview == nil && streamBuffer.isBufferEmpty
+    }
+
+    func releaseResourcesForVLM() async {
+        let captureSession = self.session
+        let queue = self.captureQueue
+        let buffer = self.streamBuffer
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                if captureSession.isRunning {
+                    captureSession.stopRunning()
+                }
+                buffer.setRetainLatestRGB(false)
+                buffer.resetBuffers()
+                continuation.resume()
+            }
+        }
+
+        cachedMetalDffPipeline = nil
+        lastDepthPreview = nil
+        appendLog("Released AVCaptureSession and DfF buffers for VLM execution.")
+    }
+
+    func resumeCaptureSessionIfNeeded() async {
+        guard hasStarted, !phase.isBusy, !session.isRunning else { return }
+        try? await startSessionRunningOnQueue()
+        appendLog("Resumed AVCaptureSession after VLM execution.")
+    }
+}
+
 // MARK: - AVFoundation Delegates
 
 extension CameraSessionCoordinator: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
@@ -1037,6 +1079,13 @@ private final class StreamSyncState: @unchecked Sendable {
 
     private var rgbWaiter: (id: UUID, minTimestampNs: Int64, continuation: CheckedContinuation<BufferedRGBSample, Error>)?
     private var depthWaiter: (id: UUID, minTimestampNs: Int64, continuation: CheckedContinuation<BufferedDepthSample, Error>)?
+
+    var isBufferEmpty: Bool {
+        lock.lock()
+        let empty = !retainLatestRGB && recentRGB.isEmpty
+        lock.unlock()
+        return empty
+    }
 
     func resetBuffers() {
         lock.lock()

@@ -4,14 +4,14 @@
 
 `01-capture-hardware-spike` establishes Scene Bundle v1 (reference RGB image, camera metadata, and aligned LiDAR depth), and `02-classical-dff-calibration` computes `dff_depth.bin` (float32 meter depth map) and frees its focal-stack buffers upon completion. On an iPhone 13 Pro (6 GB total device RAM, ~3–3.5 GB practical Jetsam termination ceiling for foreground apps), keeping `AVCaptureSession`, focal-stack textures, and quantized VLM weights resident simultaneously would cause OOM termination.
 
-This change introduces the on-device spatial VQA evaluation loop inside the Scene Bundle workflow: grounding user questions via Set-of-Mark (`[1]`, `[2]`), formatting prompts across `rgb_only`, `visual_colormap`, and `metric_prompt` conditions, running a 4-bit 0.5B–1.5B VLM in a strictly staged memory lifecycle, and logging hardware telemetry to `ondevice_vlm_runs.json`.
+This change introduces the on-device spatial VQA evaluation loop inside the Scene Bundle workflow: grounding user questions via Set-of-Mark (`[1]`, `[2]`), formatting prompts across `rgb_only`, `visual_colormap`, and `metric_prompt` conditions, running 4-bit `SmolVLM2-500M` in a strictly staged memory lifecycle, and logging hardware telemetry to `ondevice_vlm_runs.json`.
 
 ## Goals / Non-Goals
 
 **Goals:**
 - Support interactive touch placement and deterministic JSON replay of Set-of-Mark (`[1]`, `[2]`) markers saved in `som_markers.json`, sampling `DfF` and `LiDAR` meter depths over a configurable `patch_radius`.
 - Provide deterministic, unit-testable formatters for `rgb_only`, `visual_colormap` (Turbo colormap + min/max meter legend, supporting multi-image or side-by-side single-image composite), and `metric_prompt` (`[1]: 0.84m, [2]: 1.42m`).
-- Abstract on-device 4-bit VLM execution behind an `OnDeviceVLMRunner` protocol targeting `FastVLM-0.5B` / `FastVLM-1.5B` (`mlx-swift` or CoreML) with a `SmolVLM2` fallback adapter.
+- Abstract on-device 4-bit VLM execution behind an `OnDeviceVLMRunner` protocol using `SmolVLM2-500M` via `mlx-swift` as the primary runner. Defer FastVLM until a compatible 4-bit checkpoint/backend is validated.
 - Guarantee Jetsam-safe execution via staged buffer teardown before model load, `os_proc_available_memory` preflight checks, and explicit model unload + GPU/Metal cache purge between runs.
 - Persist structured hardware telemetry (TTFT, tok/s, total latency, peak `phys_footprint` MB, min `os_proc_available_memory` MB, `ProcessInfo.thermalState`) atomically to `ondevice_vlm_runs.json` in the Scene Bundle.
 
@@ -25,12 +25,12 @@ This change introduces the on-device spatial VQA evaluation loop inside the Scen
 
 ### 1. Staged Memory Lifecycle & Explicit Cache Purge
 - **Decision**: Enforce an explicit state machine (`Capture/Calibration Idle` -> `Preflight Memory Check` -> `Load VLM` -> `Inference` -> `Unload VLM & Purge Caches`) rather than keeping a warm singleton VLM in memory.
-- **Rationale**: On 6 GB iPhone 13 Pro, 4-bit 0.5B–1.5B weights plus KV cache and Metal activation buffers require ~0.7–1.8 GB on top of SwiftUI/UIKit baseline memory. Unloading `AVCaptureSession` and DfF focal-stack buffers first and calling `MLX.GPU.clearCache()` (or releasing CoreML MLModel instances) between runs prevents memory fragmentation and cross-run creep toward the ~3–3.5 GB Jetsam limit.
+- **Rationale**: On 6 GB iPhone 13 Pro, unloading `AVCaptureSession` and DfF focal-stack buffers before loading 4-bit `SmolVLM2-500M`, then releasing the model container and calling `MLX.Memory.clearCache()` between runs, limits memory fragmentation and cross-run creep toward the ~3–3.5 GB Jetsam ceiling.
 - **Alternative Considered**: Lazy caching of loaded VLM weights across capture and inference sessions. Rejected because concurrent capture buffers and model weights risk immediate Jetsam kills on 6 GB devices.
 
-### 2. Unified `OnDeviceVLMRunner` Protocol with FastVLM Primary & SmolVLM2 Fallback
-- **Decision**: Define a single Swift `OnDeviceVLMRunner` protocol accepting formatted image payload(s) (1 or 2 `CGImage`/`CIImage` frames), prompt text, and generation config (`maxTokens`, `temperature`), returning streamed token timestamps (for TTFT and tok/s) and completion metadata. Implement `FastVLMRunner` (`mlx-swift` / CoreML 4-bit) as primary and `SmolVLM2Runner` as fallback.
-- **Rationale**: Decouples Set-of-Mark UI, depth-encoding formatters, and telemetry export from framework-specific tokenizer/vision-tower quirks. Supports single-image VLMs seamlessly via the formatter's side-by-side composite option for `visual_colormap`.
+### 2. Unified `OnDeviceVLMRunner` Protocol with SmolVLM2-500M Primary
+- **Decision**: Define a single Swift `OnDeviceVLMRunner` protocol accepting formatted image payload(s) (1 or 2 `CGImage`/`CIImage` frames), prompt text, and generation config (`maxTokens`, `temperature`), returning streamed token timestamps (for TTFT and tok/s) and completion metadata. Use `SmolVLM2-500M` with 4-bit weights via `mlx-swift` as the primary runner.
+- **Rationale**: The SmolVLM2-500M runner completed single-scene inference and all five condition/source runs on the iPhone 13 Pro with non-empty output and clean unload. The current FastVLM 4-bit MLX checkpoint crashes in module quantization (`Module.update`, key `network`) before inference; FastVLM remains deferred until a compatible checkpoint or backend is validated. The protocol still decouples Set-of-Mark UI, depth formatters, and telemetry from model-specific details, including single-image composites for `visual_colormap`.
 
 ### 3. Normalized Set-of-Mark Coordinates & Robust Patch Sampling (`som_markers.json`)
 - **Decision**: Store marker positions as normalized `[x, y]` in `[0.0, 1.0]` relative to the reference RGB image dimensions, with an integer `patch_radius` (in reference RGB pixels) and median depth sampling over valid finite positive pixels in both `dff_depth.bin` and the LiDAR depth map (mapped via each depth map's dimensions).
@@ -50,6 +50,6 @@ This change introduces the on-device spatial VQA evaluation loop inside the Scen
 ## Risks / Trade-offs
 
 - [Single-image vs. multi-image VLM capability differences] -> Expose `supportsMultipleImages: Bool` on `OnDeviceVLMRunner` and automatically generate a side-by-side composite (`marked RGB | Turbo depth + legend`) for `visual_colormap` when multi-image input is unsupported.
-- [6 GB iPhone 13 Pro Jetsam termination during `FastVLM-1.5B` or `visual_colormap` high-res image encoding] -> Gate model loading on `os_proc_available_memory()`, constrain vision input resolution, default to `FastVLM-0.5B` 4-bit first, subscribe to memory-pressure notifications to abort/purge immediately, and provide `SmolVLM2` fallback.
+- [6 GB iPhone 13 Pro Jetsam termination during SmolVLM2 inference or `visual_colormap` high-res image encoding] -> Gate model loading on `os_proc_available_memory()`, constrain vision input resolution, use the verified `SmolVLM2-500M` 4-bit primary, subscribe to memory-pressure notifications to abort/purge immediately, and keep repeated-run peak footprint under the measured device ceiling.
 - [Thermal throttling skewing latency across back-to-back runs] -> Log pre/peak/post `ProcessInfo.thermalState` in every `ondevice_vlm_runs.json` entry and support configurable cool-down pauses between runs.
 - [Mismatched Scene Bundle v1 schema assumptions before `01`/`02` code lands] -> Isolate Scene Bundle file loading behind a lightweight adapter protocol (`SceneBundleV1Input`) reading reference RGB, LiDAR depth, and `dff_depth.bin` so path/header adjustments stay localized.

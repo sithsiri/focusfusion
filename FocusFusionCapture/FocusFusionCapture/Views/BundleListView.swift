@@ -13,11 +13,14 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct BundleListView: View {
     let bundles: [SavedSceneBundle]
+    let resourceReleaser: any CaptureBufferReleasing
     let onRefresh: () -> Void
     let onComputeDepth: (SavedSceneBundle) async throws -> DepthPreviewPackage
+    let onResumeCapture: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var sharingBundle: SavedSceneBundle?
     @State private var activeDepthPreview: DepthPreviewPackage?
+    @State private var activeSoMBundle: SavedSceneBundle?
     @State private var loadingBundleId: String?
     @State private var errorMessage: String?
 
@@ -77,6 +80,14 @@ struct BundleListView: View {
                             .disabled(loadingBundleId != nil)
 
                             Button {
+                                activeSoMBundle = bundle
+                            } label: {
+                                Label("VQA", systemImage: "scope")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
                                 sharingBundle = bundle
                             } label: {
                                 Label("Share", systemImage: "square.and.arrow.up")
@@ -106,6 +117,13 @@ struct BundleListView: View {
             }
             .sheet(item: $activeDepthPreview) { pkg in
                 DepthComparisonView(package: pkg)
+            }
+            .sheet(item: $activeSoMBundle) { bundle in
+                SoMAnnotationView(
+                    bundleURL: bundle.url,
+                    resourceReleaser: resourceReleaser,
+                    onDismissResumeCapture: onResumeCapture
+                )
             }
         }
     }

@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var showBundleSheet = false
     @State private var showLogsSheet = false
     @State private var showDepthSheet = false
+    @State private var somBundle: SavedSceneBundle?
     @State private var shareBundle: SavedSceneBundle?
 
     var body: some View {
@@ -28,9 +29,22 @@ struct ContentView: View {
         .sheet(isPresented: $showBundleSheet) {
             BundleListView(
                 bundles: coordinator.savedBundles,
+                resourceReleaser: coordinator,
                 onRefresh: { coordinator.refreshSavedBundles() },
                 onComputeDepth: { bundle in
                     try await coordinator.computeDepthPreview(for: bundle)
+                },
+                onResumeCapture: {
+                    Task { await coordinator.resumeCaptureSessionIfNeeded() }
+                }
+            )
+        }
+        .sheet(item: $somBundle) { bundle in
+            SoMAnnotationView(
+                bundleURL: bundle.url,
+                resourceReleaser: coordinator,
+                onDismissResumeCapture: {
+                    Task { await coordinator.resumeCaptureSessionIfNeeded() }
                 }
             )
         }
@@ -124,6 +138,14 @@ struct ContentView: View {
                         .lineLimit(1)
                     Spacer()
                     if let bundle = coordinator.lastSavedBundle {
+                        Button("VQA") {
+                            somBundle = bundle
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(.yellow)
+                        .controlSize(.mini)
+
                         Button("Export") {
                             shareBundle = bundle
                         }
