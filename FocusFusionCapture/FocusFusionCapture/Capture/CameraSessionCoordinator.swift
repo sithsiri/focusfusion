@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import os
 import simd
+import UIKit
 
 @MainActor
 final class CameraSessionCoordinator: NSObject, ObservableObject {
@@ -18,6 +19,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var farDiopter: Double = DiopterSchedule.defaultFarDiopter
     @Published var lastExportedSceneId: String?
     @Published var lastSavedBundle: SavedSceneBundle?
+    @Published var lastDepthPreview: DepthPreviewPackage?
     @Published var savedBundles: [SavedSceneBundle] = []
     @Published var logMessages: [String] = []
 
@@ -28,11 +30,15 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private let videoOutput = AVCaptureVideoDataOutput()
     private let depthOutput = AVCaptureDepthDataOutput()
     private let streamBuffer = StreamSyncState()
+    private lazy var metalDffPipeline: MetalDffPipeline? = try? MetalDffPipeline()
 
     private var activeDevice: AVCaptureDevice?
     private var wideDevice: AVCaptureDevice?
     private var lidarDevice: AVCaptureDevice?
     private var hasStarted = false
+    private var hasInstalledSessionObservers = false
+    private var lastSessionRuntimeError: String?
+    private var lastInterruptionReason: String?
 
     private enum SessionConfigurationMode {
         case wideOnly
@@ -81,7 +87,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
         do {
             try await configureSessionOnQueue(mode: .lidarWithDepth)
-            await startSessionRunningOnQueue()
+            try await startSessionRunningOnQueue()
 
             let diagnostics = await CapabilityProbe.runProbe(device: lidar) { [streamBuffer] in
                 streamBuffer.getDepthCallbackCount()
@@ -117,6 +123,41 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
     }
 
+    func computeDepthPreview(for bundle: SavedSceneBundle) async throws -> DepthPreviewPackage {
+        let dffURL = bundle.url.appendingPathComponent("dff_depth.bin")
+        var reconstructionResult: DffReconstructionResult?
+        if !FileManager.default.fileExists(atPath: dffURL.path) {
+            guard let lut = CalibrationLUT.loadBundledDefault() else {
+                throw DffPipelineError.invalidCalibrationDomain
+            }
+            guard let pipeline = metalDffPipeline else {
+                throw DffPipelineError.metalUnavailable("Metal pipeline unavailable")
+            }
+            reconstructionResult = try await Task.detached(priority: .userInitiated) {
+                try pipeline.processSceneBundle(at: bundle.url, lut: lut)
+            }.value
+        }
+
+        let pkg = try await Task.detached(priority: .userInitiated) { [reconstructionResult] in
+            try DepthMetricsAndPreview.buildPreviewPackage(
+                bundleURL: bundle.url,
+                reconstructionResult: reconstructionResult
+            )
+        }.value
+        self.lastDepthPreview = pkg
+        return pkg
+    }
+
+    nonisolated static func calibrationCameraPosition(for deviceType: AVCaptureDevice.DeviceType) -> String {
+        switch deviceType {
+        case .builtInWideAngleCamera, .builtInLiDARDepthCamera:
+            // The LiDAR-session captures use the back-wide focus calibration.
+            return "back_wide"
+        default:
+            return "other"
+        }
+    }
+
     private func executeCapturePipeline() async {
         guard let lidarDevice else {
             phase = .failed(CaptureError.missingLidarDepthCamera.localizedDescription)
@@ -138,18 +179,46 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let currentFrameCount = min(max(frameCount, DiopterSchedule.minFrameCount), DiopterSchedule.maxFrameCount)
         let currentNearDiopter = nearDiopter
         let currentFarDiopter = farDiopter
-        let schedule = DiopterSchedule.build(
-            frameCount: currentFrameCount,
-            nearDiopter: currentNearDiopter,
-            farDiopter: currentFarDiopter
-        )
 
         var stagingSession: SceneBundleWriter.StagingSession?
         var lidarSnapshot: CapturedLidarSnapshot?
         var aeWbConstant = true
         var capturedCount = 0
+        var sweepLumas: [[Float]] = []
+        var sweepActualLens: [Float] = []
+        sweepLumas.reserveCapacity(currentFrameCount)
+        sweepActualLens.reserveCapacity(currentFrameCount)
 
         do {
+            guard let activeLUT = CalibrationLUT.loadBundledDefault() else {
+                throw CaptureError.focusCalibrationUnavailable("calibration_lut.json is missing or invalid.")
+            }
+            let cameraPosition = Self.calibrationCameraPosition(for: sweepDevice.deviceType)
+            let machineId = DeviceHardwareInfo.readMachineIdentifier()
+            guard activeLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) else {
+                throw CaptureError.focusCalibrationUnavailable(
+                    "No calibration for \(machineId) \(cameraPosition); expected \(activeLUT.machineId) \(activeLUT.cameraPosition)."
+                )
+            }
+            let schedule = try DiopterSchedule.build(
+                frameCount: currentFrameCount,
+                nearDiopter: currentNearDiopter,
+                farDiopter: currentFarDiopter,
+                calibration: activeLUT
+            )
+            let workW = activeLUT.workingWidth
+            let workH = activeLUT.workingHeight
+            if let first = schedule.first, let last = schedule.last,
+               first.targetDiopter != currentNearDiopter || last.targetDiopter != currentFarDiopter {
+                appendLog(
+                    String(
+                        format: "Clamped focal sweep to calibration coverage: %.2f–%.2f D",
+                        first.targetDiopter,
+                        last.targetDiopter
+                    )
+                )
+            }
+
             let staging = try SceneBundleWriter.StagingSession()
             stagingSession = staging
 
@@ -164,7 +233,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             phase = .lockingAEAWB
             appendLog("Waiting for AE/AWB settle and locking...")
             await waitForAEAWBSettle(device: sweepDevice, timeoutNs: 450_000_000)
-            let (lockedExp, lockedWB) = try await lockAEAndAWB(on: sweepDevice)
+            let (lockedExp, lockedWB) = try await lockAEAndAWB(on: sweepDevice, limitSweepExposure: true)
             self.lockedExposure = lockedExp
             self.lockedWhiteBalance = lockedWB
             self.isAEAWBLocked = true
@@ -228,10 +297,19 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                     intrinsics: rgbSample.intrinsics
                 )
 
-                // Encode PNG immediately on background task so CVPixelBuffer returns to AVFoundation's pool right away.
-                try await Task.detached(priority: .userInitiated) {
-                    try staging.appendFrame(frame)
+                // Encode PNG and downsample working luma immediately so CVPixelBuffer returns to AVFoundation's pool right away.
+                let frameLuma = try await Task.detached(priority: .userInitiated) {
+                    try autoreleasepool {
+                        try staging.appendFrame(frame)
+                        return try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
+                            frame.pixelBuffer,
+                            targetWidth: workW,
+                            targetHeight: workH
+                        )
+                    }
                 }.value
+                sweepLumas.append(frameLuma)
+                sweepActualLens.append(actualLens)
                 capturedCount += 1
             }
 
@@ -284,21 +362,34 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 notes: "Probe metadata unavailable"
             )
             let deviceMeta = DeviceHardwareInfo.current()
-            let diopterRange = [currentNearDiopter, currentFarDiopter]
+            let diopterRange = [
+                schedule.first?.targetDiopter ?? currentNearDiopter,
+                schedule.last?.targetDiopter ?? currentFarDiopter
+            ]
 
             lidarSnapshot = nil
+            let refWidth = CVPixelBufferGetWidth(resolvedLidar.referencePixelBuffer)
+            let refHeight = CVPixelBufferGetHeight(resolvedLidar.referencePixelBuffer)
 
-            let saved = try await Task.detached(priority: .userInitiated) {
-                try staging.finalize(
-                    device: deviceMeta,
-                    probe: probeMeta,
-                    captureMode: selectedMode,
-                    handoffDurationMs: handoffDurationMs,
-                    diopterRange: diopterRange,
-                    lockedExposure: lockedExp,
-                    lockedWhiteBalance: lockedWB,
-                    lidarSnapshot: resolvedLidar
-                )
+            let (saved, refLuma) = try await Task.detached(priority: .userInitiated) {
+                try autoreleasepool {
+                    let refLuma = try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
+                        resolvedLidar.referencePixelBuffer,
+                        targetWidth: workW,
+                        targetHeight: workH
+                    )
+                    let saved = try staging.finalize(
+                        device: deviceMeta,
+                        probe: probeMeta,
+                        captureMode: selectedMode,
+                        handoffDurationMs: handoffDurationMs,
+                        diopterRange: diopterRange,
+                        lockedExposure: lockedExp,
+                        lockedWhiteBalance: lockedWB,
+                        lidarSnapshot: resolvedLidar
+                    )
+                    return (saved, refLuma)
+                }
             }.value
 
             lastSavedBundle = saved
@@ -306,10 +397,67 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             refreshSavedBundles()
             appendLog("Exported \(saved.id) (\(saved.frameCount ?? 0) frames)")
 
+            // 4b. Run On-Device Classical DfF in Metal/Accelerate, export dff_depth.bin, and immediately drop stack buffers.
+            if let pipeline = metalDffPipeline {
+                phase = .runningDfF
+                let capturedLumas = sweepLumas
+                let capturedLens = sweepActualLens
+                sweepLumas.removeAll(keepingCapacity: false)
+                sweepActualLens.removeAll(keepingCapacity: false)
+
+                do {
+                    let (dffResult, previewPkg) = try await Task.detached(priority: .userInitiated) {
+                        let dffURL = saved.url.appendingPathComponent("dff_depth.bin")
+                        let res = try pipeline.reconstructFromLumaFrames(
+                            sceneId: saved.id,
+                            referenceLuma: refLuma,
+                            frameLumas: capturedLumas,
+                            lensPositions: capturedLens,
+                            workingWidth: workW,
+                            workingHeight: workH,
+                            outputWidth: refWidth,
+                            outputHeight: refHeight,
+                            lut: activeLUT,
+                            destinationURL: dffURL
+                        )
+                        let pkg = try DepthMetricsAndPreview.buildPreviewPackage(
+                            bundleURL: saved.url,
+                            reconstructionResult: res
+                        )
+                        return (res, pkg)
+                    }.value
+
+                    lastDepthPreview = previewPkg
+                    if let m = previewPkg.metrics {
+                        appendLog(
+                            String(
+                                format: "DfF done in %.1f ms | AbsRel=%.3f RMSE=%.3fm | RAM pre=%.1f peak=%.1f post=%.1f MB",
+                                dffResult.latencyMs,
+                                m.absRel,
+                                m.rmseMeters,
+                                dffResult.memorySnapshot.preMB,
+                                dffResult.memorySnapshot.peakMB,
+                                dffResult.memorySnapshot.postMB
+                            )
+                        )
+                    } else {
+                        appendLog(String(format: "DfF done in %.1f ms", dffResult.latencyMs))
+                    }
+                } catch {
+                    appendLog("DfF reconstruction failed: \(error.localizedDescription)")
+                }
+            } else {
+                sweepLumas.removeAll(keepingCapacity: false)
+                sweepActualLens.removeAll(keepingCapacity: false)
+                appendLog("Skipped DfF: Metal device unavailable")
+            }
+
             // 5. Restore preview state for next capture.
             await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
             phase = .ready
         } catch {
+            sweepLumas.removeAll(keepingCapacity: false)
+            sweepActualLens.removeAll(keepingCapacity: false)
             streamBuffer.setRetainLatestRGB(false)
             let errStats = streamBuffer.stats()
             appendLog("Post-error stream: rgbCount=\(errStats.rgbCount) lastRgbNs=\(errStats.lastRgbNs) depthCount=\(errStats.depthCount) lastDepthNs=\(errStats.lastDepthNs) dropped=\(streamBuffer.getDroppedCount()) dropReason=\(streamBuffer.getLastDropReason() ?? "none") running=\(session.isRunning) interrupted=\(session.isInterrupted) syncClockNs=\(currentSessionClockNs())")
@@ -431,7 +579,81 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private func startSessionRunningOnQueue() async {
+    private func installSessionObserversIfNeeded() {
+        guard !hasInstalledSessionObservers else { return }
+        hasInstalledSessionObservers = true
+
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleSessionWasInterrupted(_:)), name: .AVCaptureSessionWasInterrupted, object: session)
+        nc.addObserver(self, selector: #selector(handleSessionInterruptionEnded(_:)), name: .AVCaptureSessionInterruptionEnded, object: session)
+        nc.addObserver(self, selector: #selector(handleSessionRuntimeError(_:)), name: .AVCaptureSessionRuntimeError, object: session)
+    }
+
+    @objc private nonisolated func handleSessionWasInterrupted(_ notification: Notification) {
+        let reasonValue = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let desc = Self.describeInterruptionReason(reasonValue)
+            self.lastInterruptionReason = desc
+            self.appendLog("AVCaptureSession interrupted: \(desc)")
+        }
+    }
+
+    @objc private nonisolated func handleSessionInterruptionEnded(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.lastInterruptionReason = nil
+            self.appendLog("AVCaptureSession interruption ended")
+        }
+    }
+
+    @objc private nonisolated func handleSessionRuntimeError(_ notification: Notification) {
+        let nsError = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
+        let message = nsError.map { "\($0.domain) (\($0.code)): \($0.localizedDescription)" } ?? "unknown runtime error"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.lastSessionRuntimeError = message
+            self.appendLog("AVCaptureSession runtime error: \(message)")
+        }
+    }
+
+    private nonisolated static func describeInterruptionReason(_ rawValue: Int?) -> String {
+        guard let rawValue, let reason = AVCaptureSession.InterruptionReason(rawValue: rawValue) else {
+            return rawValue.map { "unknown(\($0))" } ?? "unknown"
+        }
+        switch reason {
+        case .videoDeviceNotAvailableInBackground:
+            return "videoDeviceNotAvailableInBackground (app backgrounded or device locked)"
+        case .audioDeviceInUseByAnotherClient:
+            return "audioDeviceInUseByAnotherClient"
+        case .videoDeviceInUseByAnotherClient:
+            return "videoDeviceInUseByAnotherClient"
+        case .videoDeviceNotAvailableWithMultipleForegroundApps:
+            return "videoDeviceNotAvailableWithMultipleForegroundApps"
+        case .videoDeviceNotAvailableDueToSystemPressure:
+            return "videoDeviceNotAvailableDueToSystemPressure"
+        @unknown default:
+            return "reason(\(rawValue))"
+        }
+    }
+
+    private func startSessionRunningOnQueue() async throws {
+        installSessionObserversIfNeeded()
+        lastSessionRuntimeError = nil
+        lastInterruptionReason = nil
+
+        // Wait briefly in case the app is transitioning out of background launch state.
+        let foregroundDeadline = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+        while UIApplication.shared.applicationState == .background &&
+              DispatchTime.now().uptimeNanoseconds < foregroundDeadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if UIApplication.shared.applicationState == .background {
+            throw CaptureError.sessionConfigurationFailed(
+                "App is running in background (state=.background); unlock the device and keep FocusFusionCapture in the foreground."
+            )
+        }
+
         let session = self.session
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             captureQueue.async {
@@ -440,6 +662,20 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 }
                 continuation.resume()
             }
+        }
+
+        // Allow transient startup interruption/bring-up to settle before declaring failure.
+        let runningDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+        while (!session.isRunning || session.isInterrupted) &&
+              DispatchTime.now().uptimeNanoseconds < runningDeadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        if !session.isRunning || session.isInterrupted {
+            let reason = lastInterruptionReason ?? lastSessionRuntimeError ?? "session not running"
+            throw CaptureError.sessionConfigurationFailed(
+                "AVCaptureSession did not enter active running state (running=\(session.isRunning), interrupted=\(session.isInterrupted), detail=\(reason))."
+            )
         }
     }
 
@@ -458,7 +694,8 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private func lockAEAndAWB(
         on device: AVCaptureDevice,
         targetExposure: LockedExposureMetadata? = nil,
-        targetWB: LockedWhiteBalanceMetadata? = nil
+        targetWB: LockedWhiteBalanceMetadata? = nil,
+        limitSweepExposure: Bool = false
     ) async throws -> (LockedExposureMetadata, LockedWhiteBalanceMetadata) {
         let format = device.activeFormat
         let rawDuration: CMTime
@@ -471,11 +708,29 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             rawISO = device.iso
         }
 
-        let clampedDuration = CMTimeClampToRange(
-            rawDuration,
-            range: CMTimeRange(start: format.minExposureDuration, end: format.maxExposureDuration)
-        )
-        let clampedISO = min(max(rawISO, format.minISO), format.maxISO)
+        let clampedDuration: CMTime
+        let clampedISO: Float
+        if limitSweepExposure {
+            guard device.isExposureModeSupported(.custom) else {
+                throw CaptureError.sessionConfigurationFailed("Custom exposure locking is required for focal sweeps.")
+            }
+            let exposure = try SweepExposurePolicy.limited(
+                durationSeconds: CMTimeGetSeconds(rawDuration),
+                iso: Double(rawISO),
+                minimumDurationSeconds: CMTimeGetSeconds(format.minExposureDuration),
+                maximumSupportedDurationSeconds: CMTimeGetSeconds(format.maxExposureDuration),
+                minimumISO: Double(format.minISO),
+                maximumISO: Double(format.maxISO)
+            )
+            clampedDuration = CMTimeMakeWithSeconds(exposure.durationSeconds, preferredTimescale: 1_000_000_000)
+            clampedISO = Float(exposure.iso)
+        } else {
+            clampedDuration = CMTimeClampToRange(
+                rawDuration,
+                range: CMTimeRange(start: format.minExposureDuration, end: format.maxExposureDuration)
+            )
+            clampedISO = min(max(rawISO, format.minISO), format.maxISO)
+        }
 
         let rawGains: AVCaptureDevice.WhiteBalanceGains
         if let targetWB {
@@ -496,22 +751,22 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         )
 
         if device.isExposureModeSupported(.custom) {
-            try device.lockForConfiguration()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            try await CapabilityProbe.runTimedDeviceCallback(operation: "setExposureModeCustom") { completion in
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
                 device.setExposureModeCustom(duration: clampedDuration, iso: clampedISO) { _ in
-                    continuation.resume()
+                    completion()
                 }
-                device.unlockForConfiguration()
             }
         }
 
         if device.isWhiteBalanceModeSupported(.locked) {
-            try device.lockForConfiguration()
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            try await CapabilityProbe.runTimedDeviceCallback(operation: "setWhiteBalanceModeLocked") { completion in
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
                 device.setWhiteBalanceModeLocked(with: clampedGains) { _ in
-                    continuation.resume()
+                    completion()
                 }
-                device.unlockForConfiguration()
             }
         }
 
@@ -533,12 +788,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             throw CaptureError.sessionConfigurationFailed("Locked focus with custom lensPosition is unsupported on \(device.localizedName)")
         }
         let clamped = min(max(lensPosition, 0.0), 1.0)
-        try device.lockForConfiguration()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        try await CapabilityProbe.runTimedDeviceCallback(operation: "setFocusModeLocked") { completion in
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             device.setFocusModeLocked(lensPosition: clamped) { _ in
-                continuation.resume()
+                completion()
             }
-            device.unlockForConfiguration()
         }
     }
 

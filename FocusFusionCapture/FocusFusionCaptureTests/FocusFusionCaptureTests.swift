@@ -5,25 +5,96 @@ import XCTest
 @testable import FocusFusionCapture
 
 final class FocusFusionCaptureTests: XCTestCase {
-    func testDiopterScheduleUniformSpacingAndClamping() {
-        let tooFew = DiopterSchedule.build(frameCount: 4)
+    func testDiopterScheduleUsesCalibrationAndClampsToItsRange() throws {
+        let calibration = makeTestCalibration()
+        let tooFew = try DiopterSchedule.build(frameCount: 4, calibration: calibration)
         XCTAssertEqual(tooFew.count, 10)
 
-        let tooMany = DiopterSchedule.build(frameCount: 25)
-        XCTAssertEqual(tooMany.count, 15)
+        let tooMany = try DiopterSchedule.build(frameCount: 25, calibration: calibration)
+        XCTAssertEqual(tooMany.count, 24)
+        XCTAssertEqual(try DiopterSchedule.build(frameCount: 10, calibration: calibration).count, 10)
+        XCTAssertEqual(try DiopterSchedule.build(frameCount: 12, calibration: calibration).count, 12)
+        XCTAssertEqual(try DiopterSchedule.build(frameCount: 24, calibration: calibration).count, 24)
 
-        let steps = DiopterSchedule.build(frameCount: 12, nearDiopter: 4.0, farDiopter: 0.2)
+        let steps = try DiopterSchedule.build(
+            frameCount: 12,
+            nearDiopter: 4.0,
+            farDiopter: 0.2,
+            calibration: calibration
+        )
         XCTAssertEqual(steps.count, 12)
         XCTAssertEqual(steps.first?.targetDiopter ?? -1, 4.0, accuracy: 1e-6)
-        XCTAssertEqual(steps.last?.targetDiopter ?? -1, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(steps.last?.targetDiopter ?? -1, 0.4, accuracy: 1e-6)
 
-        let expectedStep = (4.0 - 0.2) / 11.0
+        let expectedStep = (4.0 - 0.4) / 11.0
         for i in 1..<steps.count {
             XCTAssertEqual(steps[i - 1].targetDiopter - steps[i].targetDiopter, expectedStep, accuracy: 1e-6)
             XCTAssertGreaterThan(steps[i].lensPosition, steps[i - 1].lensPosition)
-            XCTAssertGreaterThanOrEqual(steps[i].lensPosition, 0.0)
+            XCTAssertGreaterThanOrEqual(steps[i].lensPosition, 0.1)
             XCTAssertLessThanOrEqual(steps[i].lensPosition, 1.0)
         }
+        XCTAssertEqual(steps.first?.lensPosition ?? -1, 0.1, accuracy: 1e-6)
+        XCTAssertEqual(steps.last?.lensPosition ?? -1, 1.0, accuracy: 1e-6)
+    }
+
+    func testDiopterScheduleRejectsMissingCalibrationAndChecksCompatibility() {
+        XCTAssertThrowsError(try DiopterSchedule.build(calibration: nil))
+        let calibration = makeTestCalibration()
+        XCTAssertTrue(calibration.isCompatible(machineId: "iPhone14,2", cameraPosition: "back_wide"))
+        XCTAssertFalse(calibration.isCompatible(machineId: "iPhone15,2", cameraPosition: "back_wide"))
+        XCTAssertFalse(calibration.isCompatible(machineId: "iPhone14,2", cameraPosition: "other"))
+    }
+
+    func testCalibrationCameraPositionMatchesCaptureDevice() {
+        XCTAssertEqual(
+            CameraSessionCoordinator.calibrationCameraPosition(for: .builtInWideAngleCamera),
+            "back_wide"
+        )
+        XCTAssertEqual(
+            CameraSessionCoordinator.calibrationCameraPosition(for: .builtInLiDARDepthCamera),
+            "back_wide"
+        )
+        XCTAssertEqual(
+            CameraSessionCoordinator.calibrationCameraPosition(for: .builtInTrueDepthCamera),
+            "other"
+        )
+    }
+
+    func testSweepExposurePolicyCapsDurationAndCompensatesISO() throws {
+        let exposure = try SweepExposurePolicy.limited(
+            durationSeconds: 1.0 / 15.0,
+            iso: 100,
+            minimumDurationSeconds: 1.0 / 1000.0,
+            maximumSupportedDurationSeconds: 1.0 / 2.0,
+            minimumISO: 32,
+            maximumISO: 1600
+        )
+        XCTAssertEqual(exposure.durationSeconds, 1.0 / 60.0, accuracy: 1e-8)
+        XCTAssertEqual(exposure.iso, 400, accuracy: 1e-8)
+    }
+
+    func testSweepExposurePolicyUsesFastestSupportedDurationAndClampsISO() throws {
+        let exposure = try SweepExposurePolicy.limited(
+            durationSeconds: 0.1,
+            iso: 800,
+            minimumDurationSeconds: 0.025,
+            maximumSupportedDurationSeconds: 0.2,
+            minimumISO: 100,
+            maximumISO: 1000
+        )
+        XCTAssertEqual(exposure.durationSeconds, 0.025, accuracy: 1e-8)
+        XCTAssertEqual(exposure.iso, 1000, accuracy: 1e-8)
+
+        let alreadyFast = try SweepExposurePolicy.limited(
+            durationSeconds: 0.01,
+            iso: 50,
+            minimumDurationSeconds: 0.001,
+            maximumSupportedDurationSeconds: 0.2,
+            minimumISO: 100,
+            maximumISO: 800
+        )
+        XCTAssertEqual(alreadyFast.durationSeconds, 0.01, accuracy: 1e-8)
+        XCTAssertEqual(alreadyFast.iso, 100, accuracy: 1e-8)
     }
 
     func testCapabilityProbeEvaluationAndModeSelection() {
@@ -47,6 +118,25 @@ final class FocusFusionCaptureTests: XCTestCase {
             CapabilityProbe.selectCaptureMode(supportsLockedFocus: true, lensPositionMoved: true, concurrentDepthActive: false),
             .sequentialHandoff
         )
+    }
+
+    func testTimedDeviceCallbackCompletesAndTimesOutCleanly() async throws {
+        try await CapabilityProbe.runTimedDeviceCallback(timeoutNs: 500_000_000, operation: "immediate") { completion in
+            completion()
+        }
+
+        do {
+            try await CapabilityProbe.runTimedDeviceCallback(timeoutNs: 100_000_000, operation: "stalled") { _ in
+                // Intentionally never invoke completion to simulate a dropped AVFoundation callback.
+            }
+            XCTFail("Expected stalled callback to time out")
+        } catch let error as CaptureError {
+            guard case .sessionConfigurationFailed(let detail) = error else {
+                XCTFail("Unexpected CaptureError: \(error)")
+                return
+            }
+            XCTAssertTrue(detail.contains("timed out"))
+        }
     }
 
     func testIntrinsicsRowMajorOrdering() {
@@ -129,7 +219,12 @@ final class FocusFusionCaptureTests: XCTestCase {
         let depthWidth = 8
         let depthHeight = 6
 
-        let steps = DiopterSchedule.build(frameCount: 10, nearDiopter: 4.0, farDiopter: 0.2)
+        let steps = try DiopterSchedule.build(
+            frameCount: 10,
+            nearDiopter: 4.0,
+            farDiopter: 0.2,
+            calibration: makeTestCalibration()
+        )
         let wb = LockedWhiteBalanceMetadata(redGain: 1.5, greenGain: 1.0, blueGain: 1.8)
         let exp = LockedExposureMetadata(durationSeconds: 0.016, iso: 100)
         let intrinsics = simd_float3x3(columns: (
@@ -263,6 +358,29 @@ final class FocusFusionCaptureTests: XCTestCase {
         XCTAssertEqual(coordinator.phase, .ready, "Expected capture to finish in .ready, got \(coordinator.phase.statusLabel)")
         let saved = try XCTUnwrap(coordinator.lastSavedBundle)
         print("[HW_TEST] Saved bundle id=\(saved.id) path=\(saved.url.path) mode=\(saved.captureMode?.rawValue ?? "nil") frames=\(saved.frameCount ?? -1)")
+    }
+
+    private func makeTestCalibration() -> CalibrationLUT {
+        CalibrationLUT(
+            schemaVersion: "1.0",
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2",
+            cameraPosition: "back_wide",
+            focusOperator: "modified_laplacian",
+            filterMode: "guided",
+            workingResolution: [640, 480],
+            modelType: "affine_inv_depth",
+            coefficients: .init(a: -4.0, b: 4.4, c: 0.0),
+            domain: .init(
+                uMin: 0.1,
+                uMax: 1.0,
+                minDepthM: 0.25,
+                maxDepthM: 2.5,
+                minDiopter: 0.4,
+                maxDiopter: 4.0
+            ),
+            breathingPrior: .init(slope: -0.08, intercept: 1.0)
+        )
     }
 
     private func makeSolidBGRAPixelBuffer(width: Int, height: Int, value: UInt8) throws -> CVPixelBuffer {

@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var coordinator = CameraSessionCoordinator()
     @State private var showBundleSheet = false
     @State private var showLogsSheet = false
+    @State private var showDepthSheet = false
     @State private var shareBundle: SavedSceneBundle?
 
     var body: some View {
@@ -27,8 +28,16 @@ struct ContentView: View {
         .sheet(isPresented: $showBundleSheet) {
             BundleListView(
                 bundles: coordinator.savedBundles,
-                onRefresh: { coordinator.refreshSavedBundles() }
+                onRefresh: { coordinator.refreshSavedBundles() },
+                onComputeDepth: { bundle in
+                    try await coordinator.computeDepthPreview(for: bundle)
+                }
             )
+        }
+        .sheet(isPresented: $showDepthSheet) {
+            if let preview = coordinator.lastDepthPreview {
+                DepthComparisonView(package: preview)
+            }
         }
         .sheet(isPresented: $showLogsSheet) {
             DiagnosticsLogSheet(
@@ -124,6 +133,29 @@ struct ContentView: View {
                     }
                 }
             }
+
+            if let preview = coordinator.lastDepthPreview {
+                HStack(spacing: 8) {
+                    if let m = preview.metrics {
+                        Text(String(format: "DfF: AbsRel %.3f | RMSE %.3fm", m.absRel, m.rmseMeters))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.mint)
+                    }
+                    if let ms = preview.reconstructionLatencyMs {
+                        Text(String(format: "%.0f ms", ms))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    Spacer()
+                    Button("Compare") {
+                        showDepthSheet = true
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(.mint)
+                    .controlSize(.mini)
+                }
+            }
         }
         .padding(12)
         .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
@@ -176,8 +208,29 @@ struct ContentView: View {
                 }
                 .disabled(!canTriggerCapture)
 
-                Spacer()
-                    .frame(width: 78)
+                if let preview = coordinator.lastDepthPreview {
+                    Button {
+                        showDepthSheet = true
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: "square.split.2x1")
+                                .font(.title3)
+                            if let m = preview.metrics {
+                                Text(String(format: "RMSE %.2fm", m.rmseMeters))
+                                    .font(.caption2.monospaced())
+                            } else {
+                                Text("DfF View")
+                                    .font(.caption2)
+                            }
+                        }
+                        .frame(width: 78, height: 56)
+                        .foregroundStyle(.white)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                } else {
+                    Spacer()
+                        .frame(width: 78)
+                }
             }
         }
     }

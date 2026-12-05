@@ -18,7 +18,17 @@
 		A10000090000000000000001 /* CameraPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* CameraPreviewView.swift */; };
 		A10000100000000000000001 /* BundleListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* BundleListView.swift */; };
 		A10000110000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000110000000000000001 /* ContentView.swift */; };
+		A10000120000000000000001 /* CalibrationLUT.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000130000000000000001 /* CalibrationLUT.swift */; };
+		A10000130000000000000001 /* DffDepthBinary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000140000000000000001 /* DffDepthBinary.swift */; };
+		A10000140000000000000001 /* FocalStackRegistration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000150000000000000001 /* FocalStackRegistration.swift */; };
+		A10000150000000000000001 /* MetalDffPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000160000000000000001 /* MetalDffPipeline.swift */; };
+		A10000160000000000000001 /* DepthMetricsAndPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000170000000000000001 /* DepthMetricsAndPreview.swift */; };
+		A10000170000000000000001 /* DffShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* DffShaders.metal */; };
+		A10000180000000000000001 /* DepthComparisonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000190000000000000001 /* DepthComparisonView.swift */; };
+		A10000190000000000000001 /* calibration_lut.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000200000000000000001 /* calibration_lut.json */; };
 		A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* FocusFusionCaptureTests.swift */; };
+		A20000020000000000000001 /* DffPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* DffPipelineTests.swift */; };
+		A20000030000000000000001 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = B20000030000000000000001 /* Fixtures */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,8 +55,18 @@
 		B10000100000000000000001 /* BundleListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundleListView.swift; sourceTree = "<group>"; };
 		B10000110000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		B10000120000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000130000000000000001 /* CalibrationLUT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalibrationLUT.swift; sourceTree = "<group>"; };
+		B10000140000000000000001 /* DffDepthBinary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffDepthBinary.swift; sourceTree = "<group>"; };
+		B10000150000000000000001 /* FocalStackRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocalStackRegistration.swift; sourceTree = "<group>"; };
+		B10000160000000000000001 /* MetalDffPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalDffPipeline.swift; sourceTree = "<group>"; };
+		B10000170000000000000001 /* DepthMetricsAndPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthMetricsAndPreview.swift; sourceTree = "<group>"; };
+		B10000180000000000000001 /* DffShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = DffShaders.metal; sourceTree = "<group>"; };
+		B10000190000000000000001 /* DepthComparisonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthComparisonView.swift; sourceTree = "<group>"; };
+		B10000200000000000000001 /* calibration_lut.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = calibration_lut.json; sourceTree = "<group>"; };
 		B20000000000000000000001 /* FocusFusionCaptureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FocusFusionCaptureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* FocusFusionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusFusionCaptureTests.swift; sourceTree = "<group>"; };
+		B20000020000000000000001 /* DffPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffPipelineTests.swift; sourceTree = "<group>"; };
+		B20000030000000000000001 /* Fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fixtures; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -84,6 +104,8 @@
 				G10000020000000000000001 /* Models */,
 				G10000030000000000000001 /* Capture */,
 				G10000040000000000000001 /* Views */,
+				G10000050000000000000001 /* DfF */,
+				G10000060000000000000001 /* Resources */,
 			);
 			path = FocusFusionCapture;
 			sourceTree = "<group>";
@@ -115,14 +137,38 @@
 				B10000090000000000000001 /* CameraPreviewView.swift */,
 				B10000100000000000000001 /* BundleListView.swift */,
 				B10000110000000000000001 /* ContentView.swift */,
+				B10000190000000000000001 /* DepthComparisonView.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		G10000050000000000000001 /* DfF */ = {
+			isa = PBXGroup;
+			children = (
+				B10000130000000000000001 /* CalibrationLUT.swift */,
+				B10000140000000000000001 /* DffDepthBinary.swift */,
+				B10000150000000000000001 /* FocalStackRegistration.swift */,
+				B10000160000000000000001 /* MetalDffPipeline.swift */,
+				B10000170000000000000001 /* DepthMetricsAndPreview.swift */,
+				B10000180000000000000001 /* DffShaders.metal */,
+			);
+			path = DfF;
+			sourceTree = "<group>";
+		};
+		G10000060000000000000001 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B10000200000000000000001 /* calibration_lut.json */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		G20000010000000000000001 /* FocusFusionCaptureTests */ = {
 			isa = PBXGroup;
 			children = (
 				B20000010000000000000001 /* FocusFusionCaptureTests.swift */,
+				B20000020000000000000001 /* DffPipelineTests.swift */,
+				B20000030000000000000001 /* Fixtures */,
 			);
 			path = FocusFusionCaptureTests;
 			sourceTree = "<group>";
@@ -217,6 +263,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000190000000000000001 /* calibration_lut.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,6 +271,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A20000030000000000000001 /* Fixtures in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -245,6 +293,13 @@
 				A10000090000000000000001 /* CameraPreviewView.swift in Sources */,
 				A10000100000000000000001 /* BundleListView.swift in Sources */,
 				A10000110000000000000001 /* ContentView.swift in Sources */,
+				A10000120000000000000001 /* CalibrationLUT.swift in Sources */,
+				A10000130000000000000001 /* DffDepthBinary.swift in Sources */,
+				A10000140000000000000001 /* FocalStackRegistration.swift in Sources */,
+				A10000150000000000000001 /* MetalDffPipeline.swift in Sources */,
+				A10000160000000000000001 /* DepthMetricsAndPreview.swift in Sources */,
+				A10000170000000000000001 /* DffShaders.metal in Sources */,
+				A10000180000000000000001 /* DepthComparisonView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -253,6 +308,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */,
+				A20000020000000000000001 /* DffPipelineTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

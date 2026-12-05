@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "device_model": "iPhone 13 Pro",
+  "machine_id": "iPhone14,2",
+  "camera_position": "back_wide",
+  "focus_operator": "modified_laplacian",
+  "filter_mode": "guided",
+  "working_resolution": [
+    640,
+    480
+  ],
+  "model_type": "affine_inv_depth",
+  "coefficients": {
+    "a": -15.703375720876434,
+    "b": 13.086063856464282,
+    "c": 0.0
+  },
+  "domain": {
+    "u_min": 0.0,
+    "u_max": 1.0,
+    "min_depth_m": 0.25,
+    "max_depth_m": 5.0,
+    "min_diopter": 0.2,
+    "max_diopter": 4.0
+  },
+  "breathing_prior": {
+    "slope": -0.08318626342264089,
+    "intercept": 1.0580862131567796
+  },
+  "fit_diagnostics": {
+    "method": "huber_unbiased",
+    "sample_count_raw": 679546,
+    "sample_count_balanced": 5000,
+    "scenes_used": [
+      "scene_20261204_044857_f3e42f",
+      "scene_20261204_045016_66708c",
+      "scene_20261204_045151_d3ced3"
+    ],
+    "r2_diopter": 0.23777179249344038,
+    "rmse_diopter": 0.3084854196676979,
+    "rmse_meters": 1.0264149268042206,
+    "abs_rel": 0.3256445606227164,
+    "huber_affine": {
+      "a": -15.703375720876434,
+      "b": 13.086063856464282,
+      "r2_diopter": 0.23777179249344038,
+      "rmse_diopter": 0.3084854196676979,
+      "rmse_meters": 1.0264149268042206,
+      "abs_rel": 0.3256445606227164
+    },
+    "ransac_affine": {
+      "a": -17.464686817886314,
+      "b": 14.508794152492854,
+      "r2_diopter": 0.048510229294158824,
+      "rmse_diopter": 0.34466262854646673,
+      "rmse_meters": 1.0519312037531352,
+      "abs_rel": 0.33544452207847614
+    },
+    "quadratic_comparison": {
+      "a": -22.330366286519478,
+      "b": 13.00709282356674,
+      "c": 8.499475662693742,
+      "r2_diopter": 0.5659540400109688,
+      "rmse_diopter": 0.23278768055314433,
+      "rmse_meters": 0.6900691889232929,
+      "abs_rel": 0.2713847755339906
+    }
+  },
+  "created_at_iso8601": "2026-12-04T06:09:10.892546+00:00"
+}

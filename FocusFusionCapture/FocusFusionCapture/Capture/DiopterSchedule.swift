@@ -6,31 +6,60 @@ struct DiopterStep: Equatable, Sendable {
     let lensPosition: Float
 }
 
+enum DiopterScheduleError: LocalizedError {
+    case calibrationUnavailable
+    case invalidCalibration
+    case invalidDistanceRange
+
+    var errorDescription: String? {
+        switch self {
+        case .calibrationUnavailable:
+            return "A compatible focus calibration is required to capture a focal sweep."
+        case .invalidCalibration:
+            return "The focus calibration does not contain a valid monotonic sweep range."
+        case .invalidDistanceRange:
+            return "The requested focal sweep range is invalid."
+        }
+    }
+}
+
 enum DiopterSchedule {
     static let minFrameCount = 10
-    static let maxFrameCount = 15
-    static let defaultFrameCount = 12
+    static let maxFrameCount = 24
+    static let defaultFrameCount = 24
     static let defaultNearDiopter: Double = 4.0 // 0.25 m
     static let defaultFarDiopter: Double = 0.2  // 5.0 m
-    static let defaultReferenceNearDiopter: Double = 4.5
 
-    /// Generates `frameCount` steps sampled uniformly in diopters (`1/d`) from `nearDiopter` to `farDiopter`.
-    /// Maps diopters monotonically onto AVFoundation `lensPosition` (`0.0` near .. `1.0` far).
+    /// Generates diopter-spaced steps and maps them through the camera's calibrated lens-position curve.
     static func build(
         frameCount: Int = defaultFrameCount,
         nearDiopter: Double = defaultNearDiopter,
         farDiopter: Double = defaultFarDiopter,
-        referenceNearDiopter: Double = defaultReferenceNearDiopter
-    ) -> [DiopterStep] {
-        let clampedCount = min(max(frameCount, minFrameCount), maxFrameCount)
-        let dNear = max(nearDiopter, farDiopter + 0.05)
-        let dFar = max(0.0, farDiopter)
-        let denom = max(referenceNearDiopter, dNear)
+        calibration: CalibrationLUT?
+    ) throws -> [DiopterStep] {
+        guard let calibration else {
+            throw DiopterScheduleError.calibrationUnavailable
+        }
+        guard let calibratedRange = calibration.calibratedDiopterRange else {
+            throw DiopterScheduleError.invalidCalibration
+        }
+        guard nearDiopter.isFinite,
+              farDiopter.isFinite,
+              nearDiopter > farDiopter else {
+            throw DiopterScheduleError.invalidDistanceRange
+        }
 
-        return (0..<clampedCount).map { index in
+        let clampedCount = min(max(frameCount, minFrameCount), maxFrameCount)
+        let dNear = min(max(nearDiopter, calibratedRange.lowerBound), calibratedRange.upperBound)
+        let dFar = min(max(farDiopter, calibratedRange.lowerBound), calibratedRange.upperBound)
+        guard dNear >= dFar else {
+            throw DiopterScheduleError.invalidDistanceRange
+        }
+
+        return try (0..<clampedCount).map { index in
             let fraction = Double(index) / Double(clampedCount - 1)
             let diopter = dNear - fraction * (dNear - dFar)
-            let mapped = Float(min(max(1.0 - (diopter / denom), 0.0), 1.0))
+            let mapped = try calibration.lensPosition(forDiopter: diopter)
             return DiopterStep(
                 frameIndex: index,
                 targetDiopter: diopter,

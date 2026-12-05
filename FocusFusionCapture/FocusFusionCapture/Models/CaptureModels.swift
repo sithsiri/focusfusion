@@ -11,6 +11,7 @@ enum CapturePipelinePhase: Equatable, Sendable {
     case handoffToLidar
     case capturingLidar
     case writingBundle
+    case runningDfF
     case failed(String)
 
     var statusLabel: String {
@@ -31,6 +32,8 @@ enum CapturePipelinePhase: Equatable, Sendable {
             return "Capturing LiDAR + Ref..."
         case .writingBundle:
             return "Writing Scene Bundle v1..."
+        case .runningDfF:
+            return "Reconstructing DfF (Metal)..."
         case .failed(let message):
             return "Error: \(message)"
         }
@@ -38,7 +41,7 @@ enum CapturePipelinePhase: Equatable, Sendable {
 
     var isBusy: Bool {
         switch self {
-        case .probing, .lockingAEAWB, .sweeping, .handoffToLidar, .capturingLidar, .writingBundle:
+        case .probing, .lockingAEAWB, .sweeping, .handoffToLidar, .capturingLidar, .writingBundle, .runningDfF:
             return true
         case .idle, .ready, .failed:
             return false
@@ -113,6 +116,7 @@ enum CaptureError: LocalizedError {
     case sessionConfigurationFailed(String)
     case captureInProgress
     case frameCaptureTimedOut(String)
+    case focusCalibrationUnavailable(String)
     case depthConversionFailed
     case pngEncodingFailed(String)
     case missingIntrinsics
@@ -131,6 +135,8 @@ enum CaptureError: LocalizedError {
             return "A capture or probe is already in progress."
         case .frameCaptureTimedOut(let detail):
             return "Timed out waiting for capture frame: \(detail)"
+        case .focusCalibrationUnavailable(let detail):
+            return "Focus calibration unavailable: \(detail)"
         case .depthConversionFailed:
             return "Failed to convert AVDepthData to kCVPixelFormatType_DepthFloat32."
         case .pngEncodingFailed(let detail):

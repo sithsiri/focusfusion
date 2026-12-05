@@ -76,6 +76,49 @@ struct LockedExposureMetadata: Codable, Sendable, Equatable {
     }
 }
 
+enum SweepExposurePolicyError: LocalizedError {
+    case invalidExposureRange
+
+    var errorDescription: String? {
+        "Camera exposure limits are invalid for a focal sweep."
+    }
+}
+
+enum SweepExposurePolicy {
+    static let maximumDurationSeconds = 1.0 / 60.0
+
+    static func limited(
+        durationSeconds: Double,
+        iso: Double,
+        minimumDurationSeconds: Double,
+        maximumSupportedDurationSeconds: Double,
+        minimumISO: Double,
+        maximumISO: Double
+    ) throws -> LockedExposureMetadata {
+        guard durationSeconds.isFinite,
+              durationSeconds > 0,
+              iso.isFinite,
+              iso > 0,
+              minimumDurationSeconds.isFinite,
+              maximumSupportedDurationSeconds.isFinite,
+              minimumDurationSeconds > 0,
+              maximumSupportedDurationSeconds >= minimumDurationSeconds,
+              minimumISO.isFinite,
+              maximumISO.isFinite,
+              minimumISO > 0,
+              maximumISO >= minimumISO else {
+            throw SweepExposurePolicyError.invalidExposureRange
+        }
+
+        let supportedDuration = min(max(durationSeconds, minimumDurationSeconds), maximumSupportedDurationSeconds)
+        let durationLimit = max(minimumDurationSeconds, min(maximumSupportedDurationSeconds, maximumDurationSeconds))
+        let limitedDuration = min(supportedDuration, durationLimit)
+        let compensatedISO = iso * supportedDuration / limitedDuration
+        let limitedISO = min(max(compensatedISO, minimumISO), maximumISO)
+        return LockedExposureMetadata(durationSeconds: limitedDuration, iso: limitedISO)
+    }
+}
+
 struct LockedWhiteBalanceMetadata: Codable, Sendable, Equatable {
     let redGain: Float
     let greenGain: Float

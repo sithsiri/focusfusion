@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "device_model": "iPhone 13 Pro",
+  "machine_id": "iPhone14,2",
+  "camera_position": "back_wide",
+  "focus_operator": "modified_laplacian",
+  "filter_mode": "guided",
+  "working_resolution": [
+    160,
+    120
+  ],
+  "model_type": "affine_inv_depth",
+  "coefficients": {
+    "a": -15.0,
+    "b": 12.5,
+    "c": 0.0
+  },
+  "domain": {
+    "u_min": 0.0,
+    "u_max": 1.0,
+    "min_depth_m": 0.25,
+    "max_depth_m": 5.0,
+    "min_diopter": 0.2,
+    "max_diopter": 4.0
+  },
+  "breathing_prior": {
+    "slope": -0.08,
+    "intercept": 1.06
+  },
+  "fit_diagnostics": {},
+  "created_at_iso8601": "2026-12-04T00:03:00Z"
+}
