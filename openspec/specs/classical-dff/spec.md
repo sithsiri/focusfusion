@@ -69,11 +69,23 @@ The classical DfF reconstruction and metric calibration pipeline SHALL first be 
 - **THEN** the Swift/Metal/Accelerate pipeline produces `dff_depth.bin` in under 500 ms (target 250-500 ms) and agrees with the Python prototype output within numerical tolerance
 
 ### Requirement: On-Device Side-by-Side Preview and Live Error Readout
-When paired LiDAR data is available on-device, the iOS app SHALL display a side-by-side colorized metric depth preview comparing `dff_depth.bin` against `lidar_depth.bin` along with live `AbsRel` and `RMSE` readouts computed over valid high-confidence LiDAR pixels.
+When paired LiDAR data is available on-device, the iOS app SHALL display a side-by-side colorized metric depth preview comparing `dff_depth.bin` against `lidar_depth.bin` along with live `AbsRel` and `RMSE` readouts computed over valid high-confidence LiDAR pixels. The preview SHALL also provide an overlay view that uses the reference RGB image as its base and independently adjusts the opacity of the DfF and LiDAR colorized depth layers from 0% to 100%, with both layers initially at 0% opacity.
 
 #### Scenario: Side-by-side preview renders depth maps and live metrics
 - **WHEN** on-device DfF reconstruction finishes for a capture that includes paired LiDAR depth and confidence maps
 - **THEN** the UI renders `dff_depth.bin` and `lidar_depth.bin` side by side with a shared metric color scale and displays the computed `AbsRel` and `RMSE` (meters) values
+
+#### Scenario: Overlay view starts with the reference image visible
+- **WHEN** a user opens the overlay view for a capture with a reference RGB image and paired DfF and LiDAR depth maps
+- **THEN** the reference RGB image is shown as the base image and both depth layers start at 0% opacity
+
+#### Scenario: User adjusts depth layer opacity independently
+- **WHEN** a user moves the DfF or LiDAR opacity slider
+- **THEN** only that depth layer's opacity changes from 0% through 100%, while the reference image remains the base and the other layer retains its selected opacity
+
+#### Scenario: Both depth overlays are visible together
+- **WHEN** a user sets nonzero opacity for both the DfF and LiDAR layers
+- **THEN** both colorized depth maps are composited over the reference image at their respective selected opacities
 
 ### Requirement: Post-DfF Focal Stack Memory Reclamation
 Immediately after `dff_depth.bin` and its derived preview/metrics are computed on-device, the iOS app MUST release all intermediate focal-stack image buffers, Metal textures, and 3D focus cost-volume allocations to preserve the 6 GB iPhone 13 Pro RAM budget for downstream VLM stages.
@@ -161,15 +173,15 @@ The system SHALL record derived DfF run metadata (run timestamp, active `Calibra
 - **THEN** `dff_depth.bin` and `dff_run_metadata.json` are updated atomically while `rgb_frames/`, `rgb_reference.png`, `lidar_depth.bin`, `lidar_confidence.bin`, and `metadata.json` remain byte-for-byte unchanged
 
 ### Requirement: In-App Focus Calibration Workflow
-The iOS app SHALL provide an in-app Focus Calibration workflow accessible directly from the app UI whenever the capture pipeline is not busy, enabling users to calibrate from newly captured guided focal-sweep + LiDAR scenes, existing saved `Scene Bundle v1` captures on device, or a combination of both without external Python tooling.
+The iOS app SHALL provide an in-app Focus Calibration workflow accessible directly from the app UI whenever the capture pipeline is not busy, enabling users to calibrate from newly captured guided focal-sweep + LiDAR scenes, existing saved `Scene Bundle v1` captures on device, or a combination of both without external Python tooling. Near-range calibration guidance MUST target `>= 0.75 m` (`~0.75–1.0 m`) so captured scenes fall above the `~0.70 m` `AVCaptureDepthDataOutput` LiDAR minimum depth floor.
 
 #### Scenario: User launches calibration workflow from app UI
 - **WHEN** the user opens Focus Calibration from the main camera view or bundle list
-- **THEN** the app presents the current active calibration summary (source, model type, `(machineId, cameraPosition)`, and usable range), a guided capture workflow for Near (~0.3–0.6 m), Mid (~1.0–2.0 m), and Far (~2.5–4.5 m) textured targets, and a selectable list of compatible saved `Scene Bundle v1` captures on device
+- **THEN** the app presents the current active calibration summary (source, model type, `(machineId, cameraPosition)`, and usable range), a guided capture workflow for Near (`~0.75–1.0 m`), Mid (`~1.2–2.0 m`), and Far (`~2.5–4.5 m`) textured targets, and a selectable list of compatible saved `Scene Bundle v1` captures on device
 
 #### Scenario: Guided calibration capture reports diopter-band coverage
 - **WHEN** the user captures or selects one or more calibration bundles
-- **THEN** the calibration workflow summarizes valid sample counts across Near (`> 2.0 D`), Mid (`0.7–2.0 D`), and Far (`0.2–0.7 D`) distance bands so the user can capture missing depth ranges before fitting or proceed with fitting
+- **THEN** the calibration workflow summarizes valid sample counts across Near (`1.0–1.4 D`, i.e., `~0.70–1.0 m`), Mid (`0.5–1.0 D`), and Far (`0.2–0.5 D`) distance bands (and highlights when a captured bundle yielded insufficient valid LiDAR pixels) so the user can capture missing depth ranges before fitting or proceed with fitting
 
 ### Requirement: Active Calibration Storage, Preview, Export, and Reset
 The system SHALL support previewing candidate calibration fit diagnostics and depth reconstruction results before activation, activating a calibrated `CalibrationLUT` in `Documents/calibration_lut.json` so `CalibrationLUT.loadActive()` overrides the bundled `Resources/calibration_lut.json`, exporting/sharing the active or candidate `calibration_lut.json`, and resetting back to the bundled default LUT.
@@ -185,3 +197,14 @@ The system SHALL support previewing candidate calibration fit diagnostics and de
 #### Scenario: User exports or resets the active calibration
 - **WHEN** the user chooses Export LUT or Reset to Bundled Default
 - **THEN** Export opens the iOS share sheet with the serialized `calibration_lut.json` file, and Reset deletes `Documents/calibration_lut.json` so `CalibrationLUT.loadActive()` reverts to the bundled `Resources/calibration_lut.json`
+
+### Requirement: Low-LiDAR-Coverage Banner in Depth Comparison and Bundle List
+When a Scene Bundle v1 has `0%` or critically low (`< 5%`) valid finite LiDAR pixels, `DepthComparisonView` and `BundleListView` SHALL explicitly surface the observed LiDAR valid-pixel coverage percentage and cause guidance (minimum `~0.70 m` LiDAR range or occluded/reflective surface) instead of showing only a black depth image or silently omitting metrics.
+
+#### Scenario: DepthComparisonView explains missing or sparse LiDAR depth
+- **WHEN** a user opens `DepthComparisonView` for a scene with `0%` or `< 5%` valid LiDAR pixels (such as a `< 0.70 m` capture or edge-only specular artifact)
+- **THEN** `DepthComparisonView` displays the exact valid LiDAR pixel count/percentage (e.g., `0%` or `2.3%`) and explains that targets closer than `~0.70 m` or specular/occluded surfaces produce `NaN` LiDAR pixels
+
+#### Scenario: BundleListView distinguishes missing LiDAR from valid LiDAR metrics
+- **WHEN** `BundleListView` renders a row whose `dff_run_metadata.json` has `lidar_metrics == nil` or whose `lidar_depth.bin` has critically low valid pixel coverage
+- **THEN** the row displays a subtle `No LiDAR` or low-coverage indicator rather than appearing identical to an un-evaluated bundle

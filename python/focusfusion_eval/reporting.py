@@ -1,4 +1,4 @@
-"""CSV/JSON aggregation tables and diagnostic comparison plots for Track B."""
+"""CSV/JSON aggregation tables and diagnostic comparison plots for the Depth & 3D Benchmark."""
 
 from __future__ import annotations
 
@@ -158,7 +158,7 @@ def plot_method_comparison_2d(
         ax.set_title(title)
         ax.grid(axis="y", alpha=0.25)
 
-    fig.suptitle(f"Track B 2D Depth Comparison ({stratum}) — Blue: Zero-Shot Metric | Orange: LiDAR-Aligned")
+    fig.suptitle(f"Depth & 3D Benchmark 2D Depth Comparison ({stratum}) — Blue: Zero-Shot Metric | Orange: LiDAR-Aligned")
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=150)

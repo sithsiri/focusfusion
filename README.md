@@ -2,7 +2,7 @@
 
 # FocusFusion
 
-FocusFusion is an iPhone computational-photography and spatial-reasoning research project. It captures focal stacks and LiDAR depth, reconstructs metric depth from focus (DfF), and compares how RGB and depth cues affect spatial visual question answering (VQA). The repository contains an iOS capture and evaluation app plus offline Python tools for depth/3D and VQA benchmarks.
+FocusFusion is an iPhone computational-photography and spatial-reasoning research project. It captures focal stacks and LiDAR depth, reconstructs metric depth from focus (DfF), and compares how RGB and depth cues affect spatial visual question answering (VQA). The repository contains an iOS capture and evaluation app plus offline Python tools for the Depth & 3D Benchmark and Spatial Reasoning Benchmark.
 
 The project is just an experimental research prototype. Device performance, model availability, and benchmark results depend on the iPhone, calibration, and model setup.
 
@@ -14,10 +14,49 @@ The project is just an experimental research prototype. Device performance, mode
 - **Saved-scene workflows:** Browse and share captures, rerun DfF for one or multiple scenes, inspect depth metrics, annotate Set-of-Mark (SoM) points, and rerun VQA on saved bundles.
 - **On-device VLM:** MLX-Swift runners for 4-bit FastVLM and SmolVLM2 variants, with RGB-only, visual depth-colormap, and compact metric-depth prompt formats. Runs log inference, memory, and thermal telemetry.
 - **Python DfF tools:** Calibration, standalone inference, and LiDAR comparison using an independent Python implementation.
-- **Track B depth/3D evaluation:** Multi-scene adapters for classical and optional neural DfF and monocular depth models; depth metrics, point-cloud outputs, reports, and plots.
-- **Track A spatial VQA evaluation:** LiDAR-grounded question generation and audit, seven input ablations, cloud and optional local VLM runners, on-device-run ingestion, scoring, Pareto reports, and correlation with Track B depth error.
+- **Depth & 3D Benchmark:** Multi-scene adapters for classical and optional neural DfF and monocular depth models; depth metrics, point-cloud outputs, reports, and plots.
+- **Spatial Reasoning Benchmark:** LiDAR-grounded question generation and audit, seven input ablations, cloud and optional local VLM runners, on-device-run ingestion, scoring, Pareto reports, and correlation with Depth & 3D Benchmark depth error.
 
 The benchmark code supports these experiments; it does not imply that every model backend has been installed, every adapter has been run, or a full benchmark has been completed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph iOS["iOS app"]
+        CAM["AVFoundation capture<br/>RGB focal sweep + LiDAR"]
+        COORD["CameraSessionCoordinator"]
+        DFF["Metal DfF pipeline<br/>registration + focus volume"]
+        CAL["Calibration LUT"]
+        VLM["MLX on-device VLMs<br/>RGB, depth, and SoM prompts"]
+        CAM --> COORD
+        COORD --> BUNDLE
+        CAL --> DFF
+        DFF --> BUNDLE
+        BUNDLE --> VLM
+    end
+
+    BUNDLE["Scene Bundle v1<br/>metadata, RGB stack, LiDAR, derived files"]
+
+    subgraph Python["Mac/Python workflows"]
+        DFFPY["focusfusion_dff<br/>calibration, inference, LiDAR evaluation"]
+        DEPTH3D["Depth & 3D Benchmark<br/>2D/3D metrics, PLY, plots"]
+        SPATIAL["Spatial Reasoning Benchmark<br/>question suite, runners, scoring"]
+        ADAPTERS["Depth and VLM backends<br/>classical/neural DfF, monocular depth, cloud/local"]
+    end
+
+    BUNDLE -->|"share/export"| DFFPY
+    DFFPY -->|"dff_depth.bin + report"| BUNDLE
+    BUNDLE --> DEPTH3D
+    BUNDLE --> SPATIAL
+    ADAPTERS --> DEPTH3D
+    ADAPTERS --> SPATIAL
+    DEPTH3D -->|"monocular depth + metrics"| SPATIAL
+```
+
+**Data flow:** the iOS app captures a focal sweep and paired LiDAR frame, then writes a self-contained Scene Bundle v1. The active calibration LUT maps on-device focus estimates to metric depth; the Swift/Metal DfF pipeline or Python implementation produces `dff_depth.bin`, while LiDAR remains the evaluation reference rather than an inference input. Saved bundles can also feed SoM annotations and on-device VLM runs.
+
+**Offline evaluation:** exported bundles are validated and loaded by the Python packages. The Depth & 3D Benchmark runs depth adapters and produces 2D/3D metrics, PLY point clouds, plots, and optional depth exports; the Spatial Reasoning Benchmark builds spatial questions, runs RGB/depth ablations through cloud, local, or previously ingested on-device VLMs, and correlates VQA accuracy with depth error.
 
 ## iOS app
 
@@ -43,7 +82,7 @@ source .venv/bin/activate
 python -m pip install -e .
 ```
 
-The core install supports Scene Bundle handling, classical DfF, and reporting. Install optional model dependencies for Track B neural/monocular adapters or local VLM inference:
+The core install supports Scene Bundle handling, classical DfF, and reporting. Install optional model dependencies for Depth & 3D Benchmark neural/monocular adapters or local VLM inference:
 
 ```bash
 python -m pip install -e '.[bench]'
@@ -69,7 +108,7 @@ scene_<timestamp>_<id>/
 └── lidar_confidence.bin       # UInt8 confidence values (0, 1, or 2), same grid as LiDAR depth
 ```
 
-Derived files are added as workflows run. These include `dff_depth.bin` and `dff_run_metadata.json` for DfF, `calibration_lut.json` for scene-level calibration data when applicable, `mono_fm_depth.bin` for a Track B export, `som_markers.json` for annotations, and `ondevice_vlm_runs.json` for VLM results and telemetry. Depth binaries are row-major Float32 meters; dimensions and alignment are described by the scene metadata and the producing workflow.
+Derived files are added as workflows run. These include `dff_depth.bin` and `dff_run_metadata.json` for DfF, `calibration_lut.json` for scene-level calibration data when applicable, `mono_fm_depth.bin` for a Depth & 3D Benchmark export, `som_markers.json` for annotations, and `ondevice_vlm_runs.json` for VLM results and telemetry. Depth binaries are row-major Float32 meters; dimensions and alignment are described by the scene metadata and the producing workflow.
 
 Validate a bundle before evaluating it:
 
@@ -107,30 +146,30 @@ python -m focusfusion_dff.cli evaluate ../data/captures/scene_20261204_044857_f3
 
 Inference maps focus estimates through the supplied calibration LUT; the standalone inference path does not read LiDAR. Evaluation uses LiDAR to calculate comparison metrics and diagnostic images.
 
-### Track B: depth and 3D
+### Depth & 3D Benchmark
 
 Evaluate one or more bundles (or a parent directory of bundles):
 
 ```bash
 python -m focusfusion_eval.cli ../data/captures \
-  --out-dir ../outputs/eval/track_b \
+  --out-dir ../outputs/eval/depth_3d \
   --methods classical_dff depth_anything_v2_small depth_pro
 ```
 
 The CLI can also select `depth_anything_v2_large` and optional neural DfF backends (`dfv`, `focusmamba`, `aif_depthnet`, or a custom adapter). Model weights and optional dependencies may be needed. Reports include per-scene and aggregate depth metrics; point clouds, plots, and `mono_fm_depth.bin` exports can be controlled with CLI flags. Run `python -m focusfusion_eval.cli --help` for options.
 
-### Track A: spatial VQA
+### Spatial Reasoning Benchmark
 
 Generate a question suite and QA audit manifest from annotated bundles:
 
 ```bash
 python -m focusfusion_vqa.cli generate ../data/captures \
-  --out-dir ../outputs/eval/track_a
+  --out-dir ../outputs/eval/spatial_reasoning
 ```
 
 The suite covers relative ordering, metric distance, depth gaps, and multi-marker ordering. Review the generated audit manifest before scoring. The runner supports a seven-cell matrix: RGB-only, plus DfF, monocular depth, or LiDAR represented as either a visual colormap or compact metric prompt.
 
-Available CLI subcommands include `apply-audit`, `run-cloud`, `run-offline`, `ingest-ondevice`, and `evaluate`. Cloud runs use OpenRouter and require `OPENROUTER_API_KEY` in the local environment. Responses are cached on disk; keep API keys out of source control. Device runs can be ingested from each scene's `ondevice_vlm_runs.json`; scoring can produce summary/Pareto reports and, when bundle inputs are supplied, correlate VQA accuracy with Track B depth error.
+Available CLI subcommands include `apply-audit`, `run-cloud`, `run-offline`, `ingest-ondevice`, and `evaluate`. Cloud runs use OpenRouter and require `OPENROUTER_API_KEY` in the local environment. Responses are cached on disk; keep API keys out of source control. Device runs can be ingested from each scene's `ondevice_vlm_runs.json`; scoring can produce summary/Pareto reports and, when bundle inputs are supplied, correlate VQA accuracy with Depth & 3D Benchmark depth error.
 
 ```bash
 python -m focusfusion_vqa.cli --help
@@ -145,8 +184,8 @@ FocusFusionCapture/             iOS app, capture, DfF, VLM, and UI
   FocusFusionCaptureTests/       Swift tests
 python/
   focusfusion_dff/               Python DfF, bundle I/O, and calibration
-  focusfusion_eval/              Track B depth/3D evaluation
-  focusfusion_vqa/               Track A spatial VQA benchmark
+  focusfusion_eval/              Depth & 3D Benchmark
+  focusfusion_vqa/               Spatial Reasoning Benchmark
   tests/                         Python tests
 scripts/                         Bundle validation and profiling utilities
 data/captures/                   Example Scene Bundle v1 captures
@@ -156,4 +195,4 @@ openspec/changes/                Active OpenSpec changes
 openspec/changes/archive/        Completed change records
 ```
 
-OpenSpec documents the capture, DfF, on-device VQA, and spatial VQA behavior. The Python CLIs' `--help` output is the authoritative reference for command options.
+OpenSpec documents the capture, DfF, on-device VQA, Depth & 3D Benchmark, and Spatial Reasoning Benchmark behavior. The Python CLIs' `--help` output is the authoritative reference for command options.

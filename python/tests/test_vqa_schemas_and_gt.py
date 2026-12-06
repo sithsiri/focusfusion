@@ -1,4 +1,4 @@
-"""Tests for Track A VQA schemas, LiDAR ground-truth extraction, and SoM suite generation (Tasks 1.1-1.3)."""
+"""Tests for Spatial Reasoning Benchmark schemas, LiDAR ground-truth extraction, and SoM suite generation (Tasks 1.1-1.3)."""
 
 from __future__ import annotations
 

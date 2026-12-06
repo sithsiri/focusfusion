@@ -100,7 +100,7 @@ struct DepthComparisonView: View {
                                     pendingOpenVQA = true
                                     dismiss()
                                 } label: {
-                                    Label("Run VQA", systemImage: "scope")
+                                    Label("Run VQA", systemImage: "sparkles")
                                         .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.bordered)
@@ -120,6 +120,9 @@ struct DepthComparisonView: View {
 
                     if presentation == .overlay, let rgb = package.rgbImage {
                         overlayPreview(reference: rgb)
+                        Text("Adjust sliders below to overlay DfF or LiDAR depth.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         opacityControl(
                             title: "DfF opacity",
                             value: $dffOpacity,

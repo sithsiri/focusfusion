@@ -1,4 +1,4 @@
-"""Pareto frontier analysis, ablation summary tables, and plots for Track A Spatial VQA."""
+"""Pareto frontier analysis, ablation summary tables, and plots for the Spatial Reasoning Benchmark."""
 
 from __future__ import annotations
 
@@ -367,7 +367,7 @@ def _plot_ablation_heatmap(
     ax.set_xticklabels(present_cells, rotation=28, ha="right", fontsize=8)
     ax.set_yticks(np.arange(len(row_keys)))
     ax.set_yticklabels([f"{m.split('/')[-1]} [{p}]" for p, m in row_keys], fontsize=8)
-    ax.set_title("Track A Spatial VQA Accuracy Across 7 Ablation Cells")
+    ax.set_title("Spatial Reasoning Benchmark Accuracy Across 7 Ablation Cells")
 
     for i in range(len(row_keys)):
         for j in range(len(present_cells)):
@@ -418,7 +418,7 @@ def export_vqa_reports(
     ]
     ablation_md = out_root / "ablation_summary.md"
     ablation_md.write_text(
-        "# Track A Spatial VQA Ablation Summary\n\n"
+        "# Spatial Reasoning Benchmark Ablation Summary\n\n"
         + render_markdown_table(ablation_rows, ablation_cols),
         encoding="utf-8",
     )
@@ -435,7 +435,7 @@ def export_vqa_reports(
         ("is_pareto_ram", "Pareto RAM", "bool"),
         ("is_pareto_tokens", "Pareto Tok", "bool"),
     ]
-    pareto_md_sections = ["# Track A Pareto Frontier Summary\n"]
+    pareto_md_sections = ["# Spatial Reasoning Benchmark Pareto Frontier Summary\n"]
     for prov in ("device_measured", "cloud_api", "offline_quantized", "simulator"):
         sub = [r for r in pareto_rows if r["provenance"] == prov]
         if sub:

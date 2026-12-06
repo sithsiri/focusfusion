@@ -1,4 +1,4 @@
-"""Lightweight Scene Bundle v1 I/O for Track A Spatial VQA (avoids loading focal-sweep frames)."""
+"""Lightweight Scene Bundle v1 I/O for the Spatial Reasoning Benchmark."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .schemas import SoMAnnotationFile, load_som_markers
 
 @dataclass(frozen=True)
 class VQASceneAssets:
-    """Scene Bundle v1 assets required for Track A VQA generation and ablation building."""
+    """Scene Bundle v1 assets required for Spatial Reasoning Benchmark generation and ablation building."""
 
     bundle_dir: Path
     scene_id: str
@@ -60,7 +60,7 @@ def load_vqa_scene_assets(
     require_lidar: bool = False,
     require_som: bool = False,
 ) -> VQASceneAssets:
-    """Load Scene Bundle v1 Track A assets without reading focal-sweep RGB frames."""
+    """Load Spatial Reasoning Benchmark Scene Bundle v1 assets without reading focal-sweep RGB frames."""
     root = Path(bundle_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"Scene bundle directory not found: {root}")

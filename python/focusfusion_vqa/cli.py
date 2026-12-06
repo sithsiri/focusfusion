@@ -1,4 +1,4 @@
-"""CLI entrypoint for FocusFusion Track A Spatial VQA Benchmark."""
+"""CLI entrypoint for the FocusFusion Spatial Reasoning Benchmark."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     )
     res = generate_vqa_suite(args.bundles, args.out_dir, config=cfg)
     print(
-        f"[TRACK-A] generated {res.question_count} questions "
+        f"[Spatial Reasoning Benchmark] generated {res.question_count} questions "
         f"(ambiguous={res.ambiguous_count}, rejected={res.rejected_count}) -> {res.questions_path}"
     )
     return 0
@@ -63,7 +63,7 @@ def _cmd_apply_audit(args: argparse.Namespace) -> int:
     manifest = read_json_model(args.manifest, QAAuditManifest)
     updated = apply_qa_audit_manifest(questions, manifest)
     out_path = write_jsonl_records(args.out or args.questions, updated)
-    print(f"[TRACK-A] updated {len(updated)} questions -> {out_path}")
+    print(f"[Spatial Reasoning Benchmark] updated {len(updated)} questions -> {out_path}")
     return 0
 
 
@@ -110,7 +110,7 @@ def _cmd_run_cloud(args: argparse.Namespace) -> int:
         skip_audit_rejected=not args.include_rejected,
     )
     out_path = write_jsonl_records(args.out_predictions, preds)
-    print(f"[TRACK-A] OpenRouter evaluated {len(preds)} predictions across {resolved_models} -> {out_path}")
+    print(f"[Spatial Reasoning Benchmark] OpenRouter evaluated {len(preds)} predictions across {resolved_models} -> {out_path}")
     return 0
 
 
@@ -136,7 +136,7 @@ def _cmd_run_offline(args: argparse.Namespace) -> int:
         skip_audit_rejected=not args.include_rejected,
     )
     out_path = write_jsonl_records(args.out_predictions, preds)
-    print(f"[TRACK-A] Offline quantized evaluated {len(preds)} predictions -> {out_path}")
+    print(f"[Spatial Reasoning Benchmark] Offline quantized evaluated {len(preds)} predictions -> {out_path}")
     return 0
 
 
@@ -148,7 +148,7 @@ def _cmd_ingest_ondevice(args: argparse.Namespace) -> int:
         include_simulator=args.include_simulator,
     )
     out_path = write_jsonl_records(args.out_predictions, preds)
-    print(f"[TRACK-A] Ingested {len(preds)} on-device records -> {out_path}")
+    print(f"[Spatial Reasoning Benchmark] Ingested {len(preds)} on-device records -> {out_path}")
     return 0
 
 
@@ -179,13 +179,13 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         corr_msg = f" | correlation_samples={corr.joined_rows_count}"
 
     print(
-        f"[TRACK-A] scored={len(scored)} predictions -> {rep.pareto_csv}{corr_msg}"
+        f"[Spatial Reasoning Benchmark] scored={len(scored)} predictions -> {rep.pareto_csv}{corr_msg}"
     )
     return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="FocusFusion Track A Spatial VQA Benchmark CLI")
+    parser = argparse.ArgumentParser(description="FocusFusion Spatial Reasoning Benchmark CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_gen = sub.add_parser("generate", help="Generate vqa_questions.jsonl and qa_audit_manifest.json")
@@ -245,7 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_ing.add_argument("--include-simulator", action="store_true")
     p_ing.set_defaults(func=_cmd_ingest_ondevice)
 
-    p_eval = sub.add_parser("evaluate", help="Score predictions, emit Pareto tables/plots, and compute Track B correlation")
+    p_eval = sub.add_parser("evaluate", help="Score Spatial Reasoning Benchmark predictions, emit Pareto tables/plots, and compute Depth & 3D Benchmark correlation")
     p_eval.add_argument("--questions", type=Path, required=True)
     p_eval.add_argument("--predictions", nargs="+", type=Path, required=True)
     p_eval.add_argument("--out-dir", type=Path, required=True)

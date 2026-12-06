@@ -1,4 +1,4 @@
-"""Tests for two-stage parsing, scoring, Pareto frontiers, Track B correlation, and CLI (Tasks 3.1-3.3)."""
+"""Tests for Spatial Reasoning Benchmark scoring, Depth & 3D Benchmark correlation, and CLI (Tasks 3.1-3.3)."""
 
 from __future__ import annotations
 
@@ -257,6 +257,9 @@ def test_track_b_correlation_monotonic_and_cli_smoke(tmp_path: Path) -> None:
     assert corr_res.summary_json.is_file()
     assert corr_res.quantile_csv.is_file()
     assert corr_res.report_md.is_file()
+    assert corr_res.report_md.read_text(encoding="utf-8").startswith(
+        "# Depth & 3D Benchmark Depth-Error vs. Spatial Reasoning Benchmark Correlation Report"
+    )
     assert corr_res.plot_path is not None and corr_res.plot_path.is_file()
 
     payload = json.loads(corr_res.summary_json.read_text(encoding="utf-8"))
@@ -282,6 +285,15 @@ def test_track_b_correlation_monotonic_and_cli_smoke(tmp_path: Path) -> None:
     cli_eval_out = tmp_path / "cli_eval"
     python_root = Path(__file__).resolve().parents[1]
     env = {"PYTHONPATH": str(python_root), "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
+    cli_help = subprocess.run(
+        [sys.executable, "-m", "focusfusion_vqa.cli", "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert "FocusFusion Spatial Reasoning Benchmark CLI" in cli_help.stdout
+    assert "Depth & 3D Benchmark correlation" in " ".join(cli_help.stdout.split())
     subprocess.run(
         [
             sys.executable,

@@ -1,4 +1,4 @@
-"""Atomic Track A `mono_fm_depth.bin` exporter and binary validation utilities."""
+"""Atomic Depth & 3D Benchmark `mono_fm_depth.bin` exporter and binary validation utilities."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def export_mono_fm_depth(
 ) -> Path:
     """Validate and atomically write little-endian float32 `mono_fm_depth.bin` at `(H_rgb, W_rgb)`.
 
-    Refuses oracle-aligned (LiDAR-fitted) maps to prevent ground-truth leakage into Track A.
+    Refuses oracle-aligned (LiDAR-fitted) maps to prevent ground-truth leakage into Spatial Reasoning Benchmark inputs.
     """
     if is_oracle_aligned:
         raise ValueError(

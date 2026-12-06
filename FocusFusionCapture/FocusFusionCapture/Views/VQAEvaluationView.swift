@@ -80,7 +80,8 @@ struct VQAEvaluationView: View {
                         Button {
                             sharingRunLogURL = VLMRunLogStore.fileURL(in: bundleURL)
                         } label: {
-                            Image(systemName: "square.and.arrow.up")
+                            Label("Export Log", systemImage: "square.and.arrow.up")
+                                .labelStyle(.titleAndIcon)
                         }
                     }
                 }
@@ -120,20 +121,26 @@ struct VQAEvaluationView: View {
             Text("Model & Depth Condition")
                 .font(.caption.weight(.semibold))
 
-            Picker("Model", selection: $selectedPreset) {
-                ForEach(VLMModelPreset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
+            LabeledContent("Model") {
+                Picker("Model", selection: $selectedPreset) {
+                    ForEach(VLMModelPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
                 }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
+            .font(.subheadline)
             .disabled(workflow.isRunning)
 
-            Picker("Single Condition", selection: $selectedConditionPair) {
-                ForEach(EvaluationConditionPair.allFive) { pair in
-                    Text(pair.label).tag(pair)
+            LabeledContent("Condition") {
+                Picker("Single Condition", selection: $selectedConditionPair) {
+                    ForEach(EvaluationConditionPair.allFive) { pair in
+                        Text(pair.label).tag(pair)
+                    }
                 }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
+            .font(.subheadline)
             .disabled(workflow.isRunning)
 
             Stepper(value: $maxTokens, in: 32...256, step: 32) {
@@ -320,18 +327,18 @@ struct VQAEvaluationView: View {
                         }
 
                         Text(rec.modelId)
-                            .font(.caption2.monospaced())
+                            .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
 
                         if let dffTs = rec.dffRunTimestampIso8601 {
                             Text("DfF: \(dffTs)")
-                                .font(.caption2.monospaced())
+                                .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                         }
 
                         if let summary = rec.metricSummary, !summary.isEmpty {
                             Text("Metrics: \(summary)")
-                                .font(.caption2.monospaced())
+                                .font(.caption.monospaced())
                                 .foregroundStyle(.teal)
                         }
 
@@ -343,7 +350,7 @@ struct VQAEvaluationView: View {
                                 rec.totalLatencyMs
                             )
                         )
-                        .font(.caption2.monospaced())
+                        .font(.caption.monospaced())
 
                         Text(
                             String(
@@ -355,7 +362,7 @@ struct VQAEvaluationView: View {
                                 rec.thermalStateEnd.rawValue
                             )
                         )
-                        .font(.caption2.monospaced())
+                        .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
 
                         if let baseline = comparisonBaseline {

@@ -35,6 +35,62 @@ extension View {
     }
 }
 
+extension CaptureMode {
+    var shortDisplayLabel: String {
+        switch self {
+        case .singleSession:
+            return "1-session"
+        case .sequentialHandoff:
+            return "2-session"
+        }
+    }
+}
+
+private struct BadgeFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            currentX += size.width
+            usedWidth = max(usedWidth, currentX)
+            currentX += horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return CGSize(width: usedWidth, height: currentY + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            subview.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
 struct ShareSheet: UIViewControllerRepresentable {
     let activityItems: [Any]
 
@@ -77,6 +133,7 @@ struct BundleListView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sharingBundle: SavedSceneBundle?
     @State private var activeDepthItem: DepthPreviewSheetItem?
+    @State private var activeFocusBundle: SavedSceneBundle?
     @State private var activeSoMBundle: SavedSceneBundle?
     @State private var activeDirectVQA: DirectVQASheetItem?
     @State private var showCalibrationSheet = false
@@ -118,16 +175,15 @@ struct BundleListView: View {
                 }
             }
             .navigationTitle("Scene Bundles")
+            .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                onRefresh()
+                refreshStatuses()
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    Button("Refresh") {
-                        onRefresh()
-                        refreshStatuses()
-                    }
-                    .disabled(coordinator.isBatchDffRunning)
-
                     if !bundles.isEmpty {
-                        Button(isSelectingForBatch ? "Cancel Select" : "Select") {
+                        Button(isSelectingForBatch ? "Cancel" : "Select") {
                             isSelectingForBatch.toggle()
                             if !isSelectingForBatch {
                                 selectedBundleIds.removeAll()
@@ -147,7 +203,7 @@ struct BundleListView: View {
                     Button {
                         showCalibrationSheet = true
                     } label: {
-                        Label("Calibrate", systemImage: "scope")
+                        Label("Calibrate", systemImage: "slider.horizontal.3")
                     }
                     .disabled(isAnyOperationBusy)
 
@@ -182,6 +238,9 @@ struct BundleListView: View {
                         openVQA(for: item.bundle)
                     }
                 )
+            }
+            .sheet(item: $activeFocusBundle) { bundle in
+                FocusRenderingView(bundleURL: bundle.url)
             }
             .sheet(item: $activeSoMBundle, onDismiss: {
                 refreshStatuses()
@@ -263,7 +322,7 @@ struct BundleListView: View {
     private func bundleRow(_ bundle: SavedSceneBundle) -> some View {
         let status = statusesByBundleId[bundle.id]
         let isSelected = selectedBundleIds.contains(bundle.id)
-        return HStack(spacing: 10) {
+        return HStack(alignment: .top, spacing: 10) {
             if isSelectingForBatch {
                 Button {
                     if isSelected {
@@ -279,146 +338,180 @@ struct BundleListView: View {
                 .buttonStyle(.plain)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(bundle.id)
-                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(bundle.id)
+                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
 
-                HStack(spacing: 8) {
-                    if let mode = bundle.captureMode {
-                        Text(mode.rawValue)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+
+                        let metaParts = [
+                            bundle.frameCount.map { "\($0)f" },
+                            bundle.captureMode?.shortDisplayLabel
+                        ].compactMap { $0 }
+                        if !metaParts.isEmpty {
+                            Text(metaParts.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
-                    if let count = bundle.frameCount {
-                        Text("\(count)f")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+
                     if let status {
-                        badgeView(
-                            label: status.hasDffDepth ? "DfF" : "No DfF",
-                            tint: status.hasDffDepth ? .mint : .orange
-                        )
-                        if let cov = status.lidarCoverage {
-                            if cov.validCount == 0 {
-                                badgeView(label: "No LiDAR", tint: .red)
-                            } else if cov.isCriticallyLow {
+                        BadgeFlowLayout(horizontalSpacing: 6, verticalSpacing: 4) {
+                            badgeView(
+                                label: status.hasDffDepth ? "DfF" : "No DfF",
+                                tint: status.hasDffDepth ? .mint : .orange
+                            )
+                            if let cov = status.lidarCoverage {
+                                if cov.validCount == 0 {
+                                    badgeView(label: "No LiDAR", tint: .red)
+                                } else if cov.isCriticallyLow {
+                                    badgeView(
+                                        label: String(format: "LiDAR %.1f%%", cov.validPercentage),
+                                        tint: .orange
+                                    )
+                                }
+                            } else if status.dffRunMeta != nil && status.dffRunMeta?.lidarMetrics == nil {
+                                badgeView(label: "No LiDAR", tint: .orange)
+                            }
+                            if let markerCount = status.somMarkerCount {
                                 badgeView(
-                                    label: String(format: "LiDAR %.1f%%", cov.validPercentage),
-                                    tint: .orange
+                                    label: "SoM:\(markerCount)",
+                                    tint: .yellow
                                 )
                             }
-                        } else if status.dffRunMeta != nil && status.dffRunMeta?.lidarMetrics == nil {
-                            badgeView(label: "No LiDAR", tint: .orange)
-                        }
-                        if let markerCount = status.somMarkerCount {
-                            badgeView(
-                                label: "SoM:\(markerCount)",
-                                tint: .yellow
-                            )
-                        }
-                        if status.vlmRunCount > 0 {
-                            badgeView(
-                                label: "VQA:\(status.vlmRunCount)",
-                                tint: .indigo
-                            )
-                        }
-                    }
-                }
-
-                if let runMeta = status?.dffRunMeta {
-                    HStack(spacing: 6) {
-                        if let metrics = runMeta.lidarMetrics {
-                            Text(String(format: "AbsRel %.3f | RMSE %.3fm", metrics.absRel, metrics.rmseMeters))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.mint)
-                        } else if let cov = status?.lidarCoverage {
-                            Text(
-                                String(
-                                    format: "LiDAR %.1f%% (%d/%d px) — metrics N/A",
-                                    cov.validPercentage,
-                                    cov.validCount,
-                                    cov.totalCount
+                            if status.vlmRunCount > 0 {
+                                badgeView(
+                                    label: "VQA:\(status.vlmRunCount)",
+                                    tint: .indigo
                                 )
-                            )
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.orange)
-                        } else {
-                            Text("LiDAR metrics N/A")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.orange)
+                            }
                         }
-                        Text(runMeta.lutFingerprint.modelType)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
                     }
-                } else if let cov = status?.lidarCoverage, cov.isCriticallyLow {
-                    Text(
-                        String(
-                            format: "LiDAR valid: %d/%d px (%.1f%%) — likely <0.70m or occluded",
-                            cov.validCount,
-                            cov.totalCount,
-                            cov.validPercentage
+
+                    if let runMeta = status?.dffRunMeta {
+                        HStack(spacing: 6) {
+                            if let metrics = runMeta.lidarMetrics {
+                                Text(String(format: "AbsRel %.3f | RMSE %.3fm", metrics.absRel, metrics.rmseMeters))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.mint)
+                            } else if let cov = status?.lidarCoverage {
+                                Text(
+                                    String(
+                                        format: "LiDAR %.1f%% (%d/%d px) — metrics N/A",
+                                        cov.validPercentage,
+                                        cov.validCount,
+                                        cov.totalCount
+                                    )
+                                )
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.orange)
+                            } else {
+                                Text("LiDAR metrics N/A")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.orange)
+                            }
+                            Text(runMeta.lutFingerprint.modelType)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let cov = status?.lidarCoverage, cov.isCriticallyLow {
+                        Text(
+                            String(
+                                format: "LiDAR valid: %d/%d px (%.1f%%) — likely <0.70m or occluded",
+                                cov.validCount,
+                                cov.totalCount,
+                                cov.validPercentage
+                            )
                         )
-                    )
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.orange)
-                }
-            }
-
-            Spacer()
-
-            if !isSelectingForBatch {
-                Button {
-                    openDepth(for: bundle, forceRerun: false)
-                } label: {
-                    if loadingBundleId == bundle.id {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("Depth", systemImage: "square.split.2x1")
-                            .labelStyle(.iconOnly)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.orange)
                     }
                 }
-                .buttonStyle(.bordered)
-                .disabled(isAnyOperationBusy)
 
-                Button {
-                    openDepth(for: bundle, forceRerun: true)
-                } label: {
-                    if rerunningBundleId == bundle.id {
-                        ProgressView()
+                if !isSelectingForBatch {
+                    HStack(spacing: 8) {
+                        Button {
+                            openDepth(for: bundle, forceRerun: false)
+                        } label: {
+                            if loadingBundleId == bundle.id {
+                                HStack(spacing: 4) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("Depth")
+                                }
+                            } else {
+                                Label("Depth", systemImage: "square.split.2x1")
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isAnyOperationBusy)
+
+                        Button {
+                            activeFocusBundle = bundle
+                        } label: {
+                            Label("Refocus", systemImage: "camera.macro")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(.purple)
+                        .controlSize(.small)
+                        .disabled(isAnyOperationBusy)
+
+                        Button {
+                            openVQA(for: bundle)
+                        } label: {
+                            Label("VQA", systemImage: "sparkles")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(status?.somMarkerCount != nil ? .indigo : .primary)
+                        .controlSize(.small)
+                        .disabled(coordinator.isBatchDffRunning)
+
+                        Spacer(minLength: 0)
+
+                        if rerunningBundleId == bundle.id {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Menu {
+                                Button {
+                                    openDepth(for: bundle, forceRerun: true)
+                                } label: {
+                                    Label("Rerun Classical DfF", systemImage: "arrow.clockwise")
+                                }
+                                .disabled(isAnyOperationBusy)
+
+                                Button {
+                                    activeSoMBundle = bundle
+                                } label: {
+                                    Label("Edit SoM Markers", systemImage: "scope")
+                                }
+                                .disabled(coordinator.isBatchDffRunning)
+
+                                Button {
+                                    sharingBundle = bundle
+                                } label: {
+                                    Label("Share Bundle", systemImage: "square.and.arrow.up")
+                                }
+                            } label: {
+                                Label("More", systemImage: "ellipsis.circle")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.bordered)
                             .controlSize(.small)
-                    } else {
-                        Label("Rerun DfF", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
+                            .accessibilityLabel("More actions for \(bundle.id)")
+                        }
                     }
                 }
-                .buttonStyle(.bordered)
-                .tint(.mint)
-                .disabled(isAnyOperationBusy)
-
-                Button {
-                    openVQA(for: bundle)
-                } label: {
-                    Label(
-                        status?.somMarkerCount != nil ? "Rerun VQA" : "VQA",
-                        systemImage: status?.somMarkerCount != nil ? "sparkles" : "scope"
-                    )
-                    .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.bordered)
-                .tint(status?.somMarkerCount != nil ? .indigo : .primary)
-                .disabled(coordinator.isBatchDffRunning)
-
-                Button {
-                    sharingBundle = bundle
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(.bordered)
             }
         }
         .padding(.vertical, 4)
@@ -427,6 +520,13 @@ struct BundleListView: View {
                 openDepth(for: bundle, forceRerun: false)
             } label: {
                 Label("Compare Depth", systemImage: "square.split.2x1")
+            }
+            .disabled(isAnyOperationBusy)
+
+            Button {
+                activeFocusBundle = bundle
+            } label: {
+                Label("All in Focus / Refocus", systemImage: "camera.macro")
             }
             .disabled(isAnyOperationBusy)
 
@@ -461,9 +561,11 @@ struct BundleListView: View {
 
     private func badgeView(label: String, tint: Color) -> some View {
         Text(label)
-            .font(.caption2.monospaced())
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
+            .font(.caption.monospaced())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(tint.opacity(0.2), in: Capsule())
             .foregroundStyle(tint)
     }
@@ -530,8 +632,9 @@ struct BundleListView: View {
                     vlmRunCount: vlmRuns
                 )
             }
+            let resolvedStatuses = next
             await MainActor.run {
-                statusesByBundleId = next
+                statusesByBundleId = resolvedStatuses
             }
         }
     }

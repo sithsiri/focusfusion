@@ -109,7 +109,7 @@ struct ContentView: View {
                 Button {
                     showCalibrationSheet = true
                 } label: {
-                    Label("Calibrate", systemImage: "scope")
+                    Label("Calibrate", systemImage: "slider.horizontal.3")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
@@ -121,18 +121,20 @@ struct ContentView: View {
                 Button {
                     showLogsSheet = true
                 } label: {
-                    Image(systemName: "terminal")
-                        .font(.subheadline)
+                    Label("Diag", systemImage: "waveform.path.ecg")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(6)
-                        .background(.white.opacity(0.15), in: Circle())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.15), in: Capsule())
                 }
+                .accessibilityLabel("Diagnostics")
             }
 
             HStack(spacing: 8) {
                 statusPill(
                     title: "Mode",
-                    value: coordinator.probeDiagnostics == nil ? "probing" : coordinator.captureMode.rawValue,
+                    value: coordinator.probeDiagnostics == nil ? "probing" : coordinator.captureMode.shortDisplayLabel,
                     tint: coordinator.captureMode == .singleSession ? .green : .orange
                 )
 
@@ -170,7 +172,7 @@ struct ContentView: View {
                         wb.blueGain
                     )
                 )
-                .font(.caption2.monospaced())
+                .font(.caption.monospaced())
                 .foregroundStyle(.white.opacity(0.85))
             }
 
@@ -225,51 +227,60 @@ struct ContentView: View {
             }
 
             if let lastSceneId = coordinator.lastExportedSceneId {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Last: \(lastSceneId)")
-                        .font(.caption2.monospaced())
+                        .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.9))
                         .lineLimit(1)
-                    Spacer()
+                        .truncationMode(.middle)
+
                     if let bundle = coordinator.lastSavedBundle {
-                        Button {
-                            rerunLastBundleDfF(bundle)
-                        } label: {
-                            if isRerunningLastDfF {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            } else {
-                                Text("Rerun DfF")
+                        HStack(spacing: 8) {
+                            Button {
+                                rerunLastBundleDfF(bundle)
+                            } label: {
+                                if isRerunningLastDfF {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Label("Rerun DfF", systemImage: "arrow.clockwise")
+                                }
                             }
-                        }
-                        .font(.caption2.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(.mint)
-                        .controlSize(.mini)
-                        .disabled(isRerunningLastDfF || coordinator.phase.isBusy || coordinator.isBatchDffRunning)
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(.mint)
+                            .controlSize(.small)
+                            .disabled(isRerunningLastDfF || coordinator.phase.isBusy || coordinator.isBatchDffRunning)
 
-                        Button("VQA") {
-                            openVQA(for: bundle)
-                        }
-                        .font(.caption2.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(.yellow)
-                        .controlSize(.mini)
-                        .disabled(coordinator.isBatchDffRunning)
+                            Button {
+                                openVQA(for: bundle)
+                            } label: {
+                                Label("VQA", systemImage: "sparkles")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(.yellow)
+                            .controlSize(.small)
+                            .disabled(coordinator.isBatchDffRunning)
 
-                        Button("Export") {
-                            shareBundle = bundle
+                            Spacer(minLength: 0)
+
+                            Button {
+                                shareBundle = bundle
+                            } label: {
+                                Label("Export", systemImage: "square.and.arrow.up")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
-                        .font(.caption2.weight(.semibold))
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.mini)
                     }
                 }
             }
 
             if let hudRerunError {
                 Text(hudRerunError)
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.red)
             }
 
@@ -277,22 +288,22 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     if let m = preview.metrics {
                         Text(String(format: "DfF: AbsRel %.3f | RMSE %.3fm", m.absRel, m.rmseMeters))
-                            .font(.caption2.monospaced())
+                            .font(.caption.monospaced())
                             .foregroundStyle(.mint)
                     }
                     if let ms = preview.reconstructionLatencyMs {
                         Text(String(format: "%.0f ms", ms))
-                            .font(.caption2.monospaced())
+                            .font(.caption.monospaced())
                             .foregroundStyle(.white.opacity(0.8))
                     }
                     Spacer()
                     Button("Compare") {
                         showDepthSheet = true
                     }
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
                     .tint(.mint)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                 }
             }
         }
@@ -326,9 +337,9 @@ struct ContentView: View {
                         Image(systemName: "folder")
                             .font(.title3)
                         Text("Bundles (\(coordinator.savedBundles.count))")
-                            .font(.caption2)
+                            .font(.caption)
                     }
-                    .frame(width: 78, height: 56)
+                    .frame(width: 84, height: 58)
                     .foregroundStyle(.white)
                     .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -354,21 +365,21 @@ struct ContentView: View {
                         VStack(spacing: 2) {
                             Image(systemName: "square.split.2x1")
                                 .font(.title3)
+                            Text("Depth")
+                                .font(.caption)
                             if let m = preview.metrics {
                                 Text(String(format: "RMSE %.2fm", m.rmseMeters))
                                     .font(.caption2.monospaced())
-                            } else {
-                                Text("DfF View")
-                                    .font(.caption2)
+                                    .foregroundStyle(.mint)
                             }
                         }
-                        .frame(width: 78, height: 56)
+                        .frame(width: 84, height: 58)
                         .foregroundStyle(.white)
                         .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
                     }
                 } else {
                     Spacer()
-                        .frame(width: 78)
+                        .frame(width: 84)
                 }
             }
         }
@@ -424,11 +435,12 @@ struct ContentView: View {
     private func statusPill(title: String, value: String, tint: Color) -> some View {
         HStack(spacing: 4) {
             Text("\(title):")
-                .font(.caption2)
+                .font(.caption)
                 .foregroundStyle(.white.opacity(0.75))
             Text(value)
-                .font(.caption2.monospaced().weight(.semibold))
+                .font(.caption.monospaced().weight(.semibold))
                 .foregroundStyle(.white)
+                .lineLimit(1)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

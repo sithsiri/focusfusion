@@ -1,4 +1,4 @@
-"""FocusFusion Track A Set-of-Mark Spatial VQA benchmark package."""
+"""FocusFusion Spatial Reasoning Benchmark package for Set-of-Mark VQA."""
 
 from .ablation_builder import (
     AblationConfig,

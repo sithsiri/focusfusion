@@ -1,4 +1,4 @@
-"""Unit tests for Track B Scene Bundle v1 loader, validation, and failure-mode tags (Tasks 1.1 & 1.2)."""
+"""Unit tests for the Depth & 3D Benchmark Scene Bundle loader, validation, and failure-mode tags (Tasks 1.1 & 1.2)."""
 
 from __future__ import annotations
 

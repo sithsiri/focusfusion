@@ -410,18 +410,23 @@ struct FocusCalibrationView: View {
             if let lut = activeLUT {
                 LabeledContent("Model", value: lut.modelType)
                 if let range = lut.calibratedDiopterRange {
-                    LabeledContent(
-                        "Usable Range",
-                        value: String(
-                            format: "u [%.2f, %.2f] | %.2f–%.2f D (%.2f–%.2f m)",
-                            lut.domain.uMin,
-                            lut.domain.uMax,
-                            range.lowerBound,
-                            range.upperBound,
-                            1.0 / range.upperBound,
-                            1.0 / range.lowerBound
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Usable Range")
+                        Text(
+                            String(
+                                format: "u [%.2f, %.2f] | %.2f–%.2f D (%.2f–%.2f m)",
+                                lut.domain.uMin,
+                                lut.domain.uMax,
+                                range.lowerBound,
+                                range.upperBound,
+                                1.0 / range.upperBound,
+                                1.0 / range.lowerBound
+                            )
                         )
-                    )
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
                 }
                 HStack(spacing: 12) {
                     Button {
@@ -453,7 +458,7 @@ struct FocusCalibrationView: View {
         Section("Guided Target Capture (0.0–1.0 Sweep)") {
             Picker("Distance Band", selection: $viewModel.selectedTargetBand) {
                 ForEach(CalibrationTargetBand.allCases) { band in
-                    Text("\(band.rawValue) (\(band.distanceHint))").tag(band)
+                    Text(band.rawValue).tag(band)
                 }
             }
             .pickerStyle(.segmented)
@@ -579,17 +584,18 @@ struct FocusCalibrationView: View {
                             )
                             .foregroundStyle(item.isCompatible ? Color.accentColor : Color.secondary.opacity(0.4))
 
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(item.bundle.id)
                                     .font(.caption.monospaced().weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
                                 HStack(spacing: 6) {
                                     if let count = item.bundle.frameCount {
                                         Text("\(count)f")
                                     }
                                     if let mode = item.bundle.captureMode {
-                                        Text(mode.rawValue)
+                                        Text(mode.shortDisplayLabel)
                                     }
                                     if !item.isCompatible {
                                         Text("Incompatible (\(item.machineId ?? "unknown"))")
@@ -606,7 +612,7 @@ struct FocusCalibrationView: View {
                                         }
                                     }
                                 }
-                                .font(.caption2.monospaced())
+                                .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                             }
                             Spacer()

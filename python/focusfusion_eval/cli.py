@@ -1,4 +1,4 @@
-"""CLI entrypoint for Track B multi-scene depth and 3D reconstruction evaluation."""
+"""CLI entrypoint for multi-scene Depth & 3D Benchmark evaluation."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def build_adapters_from_args(args: argparse.Namespace) -> list[DepthAdapter]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="FocusFusion Track B Multi-Scene Depth & 3D Benchmark CLI"
+        description="FocusFusion Depth & 3D Benchmark CLI for multi-scene depth and 3D reconstruction evaluation"
     )
     parser.add_argument(
         "bundles",
@@ -123,7 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     res = run_benchmark(args.bundles, args.out_dir, adapters=adapters, config=cfg)
     print(
-        f"[TRACK-B] evaluated={res.scene_count} scenes | "
+        f"[Depth & 3D Benchmark] evaluated={res.scene_count} scenes | "
         f"validation_errors={res.validation_error_count} | "
         f"exported_mono_fm={len(res.exported_mono_fm_scenes)} | "
         f"summary={res.aggregate_csv}"

@@ -1,4 +1,4 @@
-"""Two-stage deterministic VLM response parser and failure-inclusive Track A scorer."""
+"""Two-stage deterministic VLM response parser and failure-inclusive Spatial Reasoning Benchmark scorer."""
 
 from __future__ import annotations
 

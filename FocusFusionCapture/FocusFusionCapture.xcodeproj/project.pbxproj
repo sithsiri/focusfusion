@@ -42,6 +42,8 @@
 		A10000330000000000000001 /* FocusCalibrationFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000340000000000000001 /* FocusCalibrationFitter.swift */; };
 		A10000340000000000000001 /* FocusCalibrationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000350000000000000001 /* FocusCalibrationView.swift */; };
 		A10000350000000000000001 /* DffRunMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000360000000000000001 /* DffRunMetadataStore.swift */; };
+		A10000360000000000000001 /* FocusRendering.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000370000000000000001 /* FocusRendering.swift */; };
+		A10000370000000000000001 /* FocusRenderingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000380000000000000001 /* FocusRenderingView.swift */; };
 		A20000040000000000000001 /* OnDeviceVLMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* OnDeviceVLMTests.swift */; };
 		A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* FocusFusionCaptureTests.swift */; };
 		A20000020000000000000001 /* DffPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* DffPipelineTests.swift */; };
@@ -101,6 +103,8 @@
 		B10000340000000000000001 /* FocusCalibrationFitter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusCalibrationFitter.swift; sourceTree = "<group>"; };
 		B10000350000000000000001 /* FocusCalibrationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusCalibrationView.swift; sourceTree = "<group>"; };
 		B10000360000000000000001 /* DffRunMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffRunMetadataStore.swift; sourceTree = "<group>"; };
+		B10000370000000000000001 /* FocusRendering.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusRendering.swift; sourceTree = "<group>"; };
+		B10000380000000000000001 /* FocusRenderingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusRenderingView.swift; sourceTree = "<group>"; };
 		B20000040000000000000001 /* OnDeviceVLMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVLMTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* FocusFusionCaptureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FocusFusionCaptureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* FocusFusionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusFusionCaptureTests.swift; sourceTree = "<group>"; };
@@ -186,6 +190,7 @@
 				B10000320000000000000001 /* SoMAnnotationView.swift */,
 				B10000330000000000000001 /* VQAEvaluationView.swift */,
 				B10000350000000000000001 /* FocusCalibrationView.swift */,
+				B10000380000000000000001 /* FocusRenderingView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -219,6 +224,7 @@
 				B10000180000000000000001 /* DffShaders.metal */,
 				B10000340000000000000001 /* FocusCalibrationFitter.swift */,
 				B10000360000000000000001 /* DffRunMetadataStore.swift */,
+				B10000370000000000000001 /* FocusRendering.swift */,
 			);
 			path = DfF;
 			sourceTree = "<group>";
@@ -398,6 +404,8 @@
 				A10000330000000000000001 /* FocusCalibrationFitter.swift in Sources */,
 				A10000340000000000000001 /* FocusCalibrationView.swift in Sources */,
 				A10000350000000000000001 /* DffRunMetadataStore.swift in Sources */,
+				A10000360000000000000001 /* FocusRendering.swift in Sources */,
+				A10000370000000000000001 /* FocusRenderingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

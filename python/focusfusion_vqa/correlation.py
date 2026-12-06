@@ -1,4 +1,4 @@
-"""Track B depth-error-to-Track A VQA correlation analyzer."""
+"""Depth & 3D Benchmark depth-error to Spatial Reasoning Benchmark correlation analyzer."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def compute_scene_and_marker_depth_errors(
     min_depth_m: float = 0.05,
     max_depth_m: float = 20.0,
 ) -> tuple[dict[tuple[str, str], dict[str, float | None]], dict[tuple[str, str, int], dict[str, float | None]]]:
-    """Compute Track B scene-level and marker-level depth errors (`dff`, `mono_fm`) vs high-confidence LiDAR."""
+    """Compute scene- and marker-level Depth & 3D Benchmark errors (`dff`, `mono_fm`) vs high-confidence LiDAR."""
     scene_errors: dict[tuple[str, str], dict[str, float | None]] = {}
     marker_errors: dict[tuple[str, str, int], dict[str, float | None]] = {}
 
@@ -122,7 +122,7 @@ def load_track_b_manifest_errors(
     method_to_source: dict[str, str] | None = None,
     stratum: str = "conf_ge1_all",
 ) -> dict[tuple[str, str], dict[str, float | None]]:
-    """Load precomputed Track B `per_scene_metrics.csv` or `.json` into `(scene_id, depth_source)` lookup."""
+    """Load precomputed Depth & 3D Benchmark `per_scene_metrics.csv` or `.json` into a lookup."""
     src = Path(manifest_path)
     mapping = method_to_source or {
         "classical_dff": DepthSource.DFF.value,
@@ -248,7 +248,7 @@ def run_track_b_correlation(
     min_confidence: int = 2,
     n_quantiles: int = 4,
 ) -> CorrelationAnalysisResult:
-    """Join Track B depth errors with Track A VQA performance and emit correlation reports."""
+    """Join Depth & 3D Benchmark errors with Spatial Reasoning Benchmark performance and emit reports."""
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
@@ -260,7 +260,7 @@ def run_track_b_correlation(
         for key, vals in manifest_errs.items():
             scene_errs.setdefault(key, vals)
 
-    # Aggregate evaluated Track A predictions per (provenance, model_id, scene_id, depth_source, representation)
+    # Aggregate evaluated Spatial Reasoning Benchmark predictions per (provenance, model_id, scene_id, depth_source, representation)
     grouped: dict[tuple[str, str, str, str, str], list[ScoredPrediction]] = defaultdict(list)
     for item in scored:
         if not item.is_evaluated:
@@ -393,7 +393,7 @@ def run_track_b_correlation(
     ]
     report_md = out_root / "track_b_correlation_report.md"
     report_md.write_text(
-        "# Track B Depth-Error vs. Track A VQA Correlation Report\n\n"
+        "# Depth & 3D Benchmark Depth-Error vs. Spatial Reasoning Benchmark Correlation Report\n\n"
         "## Correlation Coefficients\n\n"
         + render_markdown_table(summary_rows, summary_cols)
         + "\n## Depth-Error Quantile Stratification\n\n"
@@ -458,15 +458,15 @@ def _plot_correlation_scatter(
                 s=55,
             )
 
-    ax1.set_xlabel("Track B Depth RMSE vs. LiDAR (m)")
-    ax1.set_ylabel("Track A VQA Accuracy")
+    ax1.set_xlabel("Depth & 3D Benchmark Depth RMSE vs. LiDAR (m)")
+    ax1.set_ylabel("Spatial Reasoning Benchmark Accuracy")
     ax1.set_ylim(-0.05, 1.08)
     ax1.set_title("Upstream Depth RMSE vs. Downstream VQA Accuracy")
     ax1.grid(True, alpha=0.25)
     ax1.legend(fontsize=8)
 
-    ax2.set_xlabel("Track B Depth MAE vs. LiDAR (m)")
-    ax2.set_ylabel("Track A Metric VQA MAE (m)")
+    ax2.set_xlabel("Depth & 3D Benchmark Depth MAE vs. LiDAR (m)")
+    ax2.set_ylabel("Spatial Reasoning Benchmark Metric MAE (m)")
     ax2.set_title("Upstream Depth MAE vs. Downstream VQA Metric Error")
     ax2.grid(True, alpha=0.25)
     ax2.legend(fontsize=8)

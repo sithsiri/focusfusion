@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "focusfusion-dff"
 version = "0.1.0"
-description = "Classical Depth-from-Focus (DfF), LiDAR calibration, and Track B depth/3D benchmark harness for FocusFusion"
+description = "Classical Depth-from-Focus (DfF), LiDAR calibration, and Depth & 3D Benchmark harness for FocusFusion"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26",

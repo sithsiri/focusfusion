@@ -10,7 +10,7 @@
 - [x] 2.1 Implement the `ClassicalDfFAdapter` loading `dff_depth.bin` and the `NeuralDfFAdapter` wrapper supporting pretrained offline neural DfF inference (DFV / FocusMamba / AiF-DepthNet) over `rgb_frames/` resized to `(H_rgb, W_rgb)`. Verify by running adapter unit tests with mock checkpoints and verifying a single-scene smoke run produces finite `float32` meter predictions of shape `(H_rgb, W_rgb)`.
 - [x] 2.2 Implement `RelativeMonoFMAdapter` (Depth Anything V2 Small/Large) with disparity-to-depth conversion plus median-scaled and least-squares affine alignment modes, and `MetricMonoFMAdapter` (Apple Depth Pro using `intrinsics.rgb`). Verify via unit tests confirming exact recovery under synthetic scale/shift transforms and verifying metric output shapes without LiDAR leakage for Depth Pro.
 
-## 3. Track A `mono_fm_depth.bin` Exporter
+## 3. Spatial Reasoning Benchmark `mono_fm_depth.bin` Exporter
 
 - [x] 3.1 Implement atomic `mono_fm_depth.bin` exporter writing little-endian `float32` depth in meters into each Scene Bundle directory with pre-write checks for shape `(H_rgb, W_rgb)`, finite values, and valid depth range. Verify by running round-trip write/read tests confirming byte length `H_rgb * W_rgb * 4` and rejecting NaN/shape-mismatched inputs.
 
@@ -23,4 +23,4 @@
 ## 5. Optional On-Device CoreML Profiling & Multi-Scene Execution
 
 - [x] 5.1 Add optional iPhone 13 Pro CoreML Depth Anything V2 Small profiling script/harness and JSON schema ingestion into the systems comparison table (latency ms, peak RAM MB, thermal state alongside classical DfF). Verify by validating schema ingestion tests with sample device profile JSON logs (and optionally executing on a connected iPhone 13 Pro if available).
-- [ ] 5.2 Run the full Track B benchmark across the 30–60 captured Scene Bundles, populate `mono_fm_depth.bin` in every bundle for Track A, and archive summary tables/plots. Verify by inspecting the generated aggregate report for completeness (zero missing scenes) and validating `mono_fm_depth.bin` presence across all Scene Bundles.
+- [ ] 5.2 Run the full Depth & 3D Benchmark across the 30–60 captured Scene Bundles, populate `mono_fm_depth.bin` in every bundle for the Spatial Reasoning Benchmark, and archive summary tables/plots. Verify by inspecting the generated aggregate report for completeness (zero missing scenes) and validating `mono_fm_depth.bin` presence across all Scene Bundles.

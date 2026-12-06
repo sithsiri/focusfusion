@@ -98,7 +98,7 @@ class FailureModeAttributes:
 
 @dataclass(frozen=True)
 class LoadedBenchmarkScene:
-    """Validated Scene Bundle v1 ready for Track B multi-method evaluation."""
+    """Validated Scene Bundle v1 ready for Depth & 3D Benchmark multi-method evaluation."""
 
     bundle: SceneBundle
     dff_depth_m: np.ndarray | None

@@ -272,25 +272,18 @@ struct SoMAnnotationView: View {
                 let imageSize = CGSize(width: preview.size.width * scale, height: preview.size.height * scale)
                 let imageOrigin = CGPoint(x: (geo.size.width - imageSize.width) / 2, y: (geo.size.height - imageSize.height) / 2)
 
-                ZStack {
-                    Image(uiImage: preview)
-                        .resizable()
-                        .imageActions(for: preview)
-                        .frame(width: imageSize.width, height: imageSize.height)
-                        .position(x: imageOrigin.x + imageSize.width / 2, y: imageOrigin.y + imageSize.height / 2)
-
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onEnded { value in
-                                let x = (value.location.x - imageOrigin.x) / max(imageSize.width, 1)
-                                let y = (value.location.y - imageOrigin.y) / max(imageSize.height, 1)
-                                guard (0...1).contains(x), (0...1).contains(y) else { return }
-                                viewModel.addMarker(atNormalized: CGPoint(x: x, y: y))
-                            }
-                        )
-                }
+                Image(uiImage: preview)
+                    .resizable()
+                    .frame(width: imageSize.width, height: imageSize.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        let x = location.x / max(imageSize.width, 1)
+                        let y = location.y / max(imageSize.height, 1)
+                        guard (0...1).contains(x), (0...1).contains(y) else { return }
+                        viewModel.addMarker(atNormalized: CGPoint(x: x, y: y))
+                    }
+                    .imageActions(for: preview)
+                    .position(x: imageOrigin.x + imageSize.width / 2, y: imageOrigin.y + imageSize.height / 2)
             }
             .aspectRatio(aspect, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 10))

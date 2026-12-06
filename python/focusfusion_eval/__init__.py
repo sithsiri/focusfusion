@@ -1,4 +1,4 @@
-"""FocusFusion Track B offline depth and 3D reconstruction evaluation harness."""
+"""FocusFusion Depth & 3D Benchmark evaluation harness."""
 
 from .adapters import (
     AdapterUnavailableError,

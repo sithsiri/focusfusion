@@ -1,4 +1,4 @@
-"""Multi-scene Track B benchmark runner orchestrating adapters, metrics, PLY, and exports."""
+"""Multi-scene Depth & 3D Benchmark runner orchestrating adapters, metrics, PLY, and exports."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from .reporting import (
 
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """Configuration for multi-scene Track B evaluation and Track A export."""
+    """Configuration for multi-scene Depth & 3D Benchmark evaluation and depth export."""
 
     track_a_backend: str = "depth_pro"
     export_mono_fm: bool = True
@@ -166,7 +166,7 @@ def run_benchmark(
     adapters: Sequence[DepthAdapter],
     config: BenchmarkConfig | None = None,
 ) -> BenchmarkRunResult:
-    """Execute multi-scene Track B 2D/3D evaluation, PLY export, and Track A binary export."""
+    """Execute Depth & 3D Benchmark 2D/3D evaluation, PLY export, and depth-binary export."""
     cfg = config or BenchmarkConfig()
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)

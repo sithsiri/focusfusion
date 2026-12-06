@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the Track B depth and 3D reconstruction evaluation benchmark over Scene Bundle v1 datasets, comparing on-device classical DfF, offline neural DfF, and monocular depth foundation models against LiDAR ground truth while exporting `mono_fm_depth.bin` for Track A.
+Defines the Depth & 3D Benchmark over Scene Bundle v1 datasets, comparing on-device classical DfF, offline neural DfF, and monocular depth foundation models against LiDAR ground truth while exporting `mono_fm_depth.bin` for the Spatial Reasoning Benchmark.
 
 ## ADDED Requirements
 
@@ -30,15 +30,15 @@ The pipeline SHALL execute or load depth predictions on the `(H_rgb, W_rgb)` gri
 - **WHEN** a relative Mono-FM (such as Depth Anything V2 Small/Large) and a metric Mono-FM (such as Apple Depth Pro) are evaluated on `rgb_reference.png`
 - **THEN** the relative model is evaluated under both median-scaling and least-squares affine alignment to projected LiDAR valid pixels, while the metric model uses saved `intrinsics.rgb` without per-scene LiDAR scaling
 
-### Requirement: Standardized Mono-FM Depth Export for Track A
+### Requirement: Standardized Mono-FM Depth Export for Spatial Reasoning Benchmark
 
-For every evaluated Scene Bundle, the pipeline MUST export a standardized `mono_fm_depth.bin` file containing float32 depth values in meters aligned to the canonical RGB reference grid `(H_rgb, W_rgb)` (matching `dff_depth.bin`) for downstream Track A VQA consumption.
+For every evaluated Scene Bundle, the pipeline MUST export a standardized `mono_fm_depth.bin` file containing float32 depth values in meters aligned to the canonical RGB reference grid `(H_rgb, W_rgb)` (matching `dff_depth.bin`) for downstream Spatial Reasoning Benchmark VQA consumption.
 
 #### Scenario: Writing mono_fm_depth.bin to Scene Bundle
-- **WHEN** the designated Track A Mono-FM backend finishes predicting depth for a scene
+- **WHEN** the Mono-FM backend designated for the Spatial Reasoning Benchmark finishes predicting depth for a scene
 - **THEN** the pipeline writes `<scene_dir>/mono_fm_depth.bin` as little-endian float32 meters with exact byte size `H_rgb * W_rgb * 4` matching `rgb_reference.png` and `dff_depth.bin`
 
-#### Scenario: Preventing corrupt Track A export
+#### Scenario: Preventing corrupt Spatial Reasoning Benchmark export
 - **WHEN** a Mono-FM prediction contains non-finite values or unexpected spatial dimensions
 - **THEN** the exporter rejects writing `mono_fm_depth.bin` and logs the validation failure for that scene
 

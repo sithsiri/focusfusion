@@ -1,4 +1,4 @@
-"""7-cell input ablation builder for Track A Spatial VQA."""
+"""7-cell input ablation builder for the Spatial Reasoning Benchmark."""
 
 from __future__ import annotations
 

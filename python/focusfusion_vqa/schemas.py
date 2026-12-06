@@ -1,4 +1,4 @@
-"""Canonical schemas and JSON/JSONL I/O helpers for FocusFusion Track A Spatial VQA."""
+"""Canonical schemas and JSON/JSONL I/O helpers for the FocusFusion Spatial Reasoning Benchmark."""
 
 from __future__ import annotations
 

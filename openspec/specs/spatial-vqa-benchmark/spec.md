@@ -1,8 +1,8 @@
-# Spatial VQA Benchmark Specification
+# Spatial Reasoning Benchmark Specification
 
 ## Purpose
 
-Defines the Track A Spatial VQA benchmark suite, deterministic LiDAR ground-truth generation and audit workflow, multi-tier VLM input-ablation evaluation runner, structured scoring, Pareto efficiency reporting, and Track B depth-error correlation analysis over Scene Bundle v1 captures.
+Defines the Spatial Reasoning Benchmark suite, deterministic LiDAR ground-truth generation and audit workflow, multi-tier VLM input-ablation evaluation runner, structured scoring, Pareto efficiency reporting, and Depth & 3D Benchmark depth-error correlation analysis over Scene Bundle v1 captures.
 
 ## Requirements
 
@@ -61,13 +61,13 @@ The scorer SHALL parse raw VLM responses using strict JSON extraction followed b
 - **WHEN** scoring `metric_distance` and `depth_gap` predictions against LiDAR ground truth
 - **THEN** the scorer outputs MAE in meters, RMSE in meters, fraction within `max(0.10 * gt, 0)` relative error (`±10%`), and fraction within `0.2m` absolute error (`±0.2m`)
 
-### Requirement: Pareto Efficiency and Track B Depth-Error Correlation
-The reporting module SHALL aggregate accuracy alongside latency, peak RAM, and visual plus text token counts to emit Pareto frontier artifacts, and MUST correlate Track B depth error from `dff_depth.bin` and `mono_fm_depth.bin` with Track A VQA accuracy.
+### Requirement: Pareto Efficiency and Depth & 3D Benchmark Depth-Error Correlation
+The reporting module SHALL aggregate accuracy alongside latency, peak RAM, and visual plus text token counts to emit Pareto frontier artifacts, and MUST correlate Depth & 3D Benchmark depth error from `dff_depth.bin` and `mono_fm_depth.bin` with Spatial Reasoning Benchmark VQA accuracy.
 
 #### Scenario: Generate multi-objective Pareto outputs
 - **WHEN** evaluation results across cloud and on-device models are aggregated
 - **THEN** the reporter produces summary tables and plots for VQA accuracy versus end-to-end latency, peak RAM, and total visual-plus-text token count, highlighting Pareto-optimal configurations
 
 #### Scenario: Correlate upstream depth RMSE with downstream VQA accuracy
-- **WHEN** joining per-scene and per-marker Track B depth errors (vs. `lidar_depth.bin`) with Track A VQA scores across `dff` and `mono_fm` ablations
+- **WHEN** joining per-scene and per-marker Depth & 3D Benchmark depth errors (vs. `lidar_depth.bin`) with Spatial Reasoning Benchmark VQA scores across `dff` and `mono_fm` ablations
 - **THEN** the reporter outputs Pearson and Spearman correlation coefficients and accuracy stratified by depth-error quantiles to quantify how depth fidelity drives VQA gains

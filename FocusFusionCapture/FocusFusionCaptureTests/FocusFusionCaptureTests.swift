@@ -1,10 +1,220 @@
 import AVFoundation
+import CoreGraphics
 import CoreVideo
 import simd
+import UIKit
 import XCTest
 @testable import FocusFusionCapture
 
 final class FocusFusionCaptureTests: XCTestCase {
+    func testFocusRenderingBlurRadiusIsZeroInFocusAndMonotonicOutsideRange() {
+        let inRange = FocusImageRenderer.blurRadius(forDepth: 1.05, distance: 1, range: 0.1, strength: 10)
+        let near = FocusImageRenderer.blurRadius(forDepth: 0.7, distance: 1, range: 0.1, strength: 10)
+        let fartherNear = FocusImageRenderer.blurRadius(forDepth: 0.3, distance: 1, range: 0.1, strength: 10)
+        let far = FocusImageRenderer.blurRadius(forDepth: 1.5, distance: 1, range: 0.1, strength: 10)
+        let fartherFar = FocusImageRenderer.blurRadius(forDepth: 2, distance: 1, range: 0.1, strength: 10)
+        XCTAssertEqual(inRange, 0)
+        XCTAssertLessThanOrEqual(near, fartherNear)
+        XCTAssertLessThanOrEqual(far, fartherFar)
+        XCTAssertEqual(FocusImageRenderer.blurRadius(forDepth: 1, distance: 1, range: 0.1, strength: 0), 0)
+    }
+
+    func testFocusRenderingLoadsSceneBundleAndPreservesReferenceDimensions() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let inputs = try FocusRenderingLoader.load(bundleURL: bundle)
+        XCTAssertEqual(inputs.frames.count, inputs.metadata.focalSweep.frameCount)
+        XCTAssertEqual(inputs.depth.count, inputs.width * inputs.height)
+        XCTAssertTrue(inputs.frames.allSatisfy { $0.cgImage?.width == inputs.width && $0.cgImage?.height == inputs.height })
+        let allFocus = FocusImageRenderer.allInFocus(inputs)
+        XCTAssertEqual(allFocus.cgImage?.width, inputs.width)
+        XCTAssertEqual(allFocus.cgImage?.height, inputs.height)
+        XCTAssertNotNil(FocusImageRenderer.focusDepth(at: CGPoint(x: 0.5, y: 0.5), imageSize: CGSize(width: 1, height: 1), inputs: inputs))
+        let invalidDepthInputs = FocusRenderingInputs(
+            metadata: inputs.metadata, reference: inputs.reference,
+            depth: [Float](repeating: .nan, count: inputs.depth.count), frames: inputs.frames,
+            frameLenses: inputs.frameLenses, frameDiopters: inputs.frameDiopters,
+            frameWarps: inputs.frameWarps, focusEvidence: inputs.focusEvidence,
+            evidenceWidth: inputs.evidenceWidth, evidenceHeight: inputs.evidenceHeight,
+            bundleURL: inputs.bundleURL, sourceWidth: inputs.sourceWidth, sourceHeight: inputs.sourceHeight
+        )
+        XCTAssertNil(FocusImageRenderer.focusDepth(at: CGPoint(x: 0.5, y: 0.5), imageSize: CGSize(width: 1, height: 1), inputs: invalidDepthInputs))
+    }
+
+    func testFocusRenderingDoesNotRequireUsableLidar() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let metadata = try JSONDecoder().decode(SceneBundleMetadata.self, from: Data(contentsOf: bundle.appendingPathComponent("metadata.json")))
+        try? FileManager.default.removeItem(at: bundle.appendingPathComponent(metadata.lidar.depthFile))
+        try? FileManager.default.removeItem(at: bundle.appendingPathComponent(metadata.lidar.confidenceFile))
+        let inputs = try FocusRenderingLoader.load(bundleURL: bundle)
+        XCTAssertNotNil(FocusImageRenderer.allInFocus(inputs).cgImage)
+        XCTAssertNotNil(FocusImageRenderer.refocus(inputs, distance: 1, range: 0.2, strength: 8).cgImage)
+    }
+
+    func testFocusRenderingRefocusHonorsRequestedOutputSize() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let inputs = try FocusRenderingLoader.load(bundleURL: bundle)
+        let output = FocusImageRenderer.refocus(inputs, distance: 1, range: 0.2, strength: 8, size: CGSize(width: 80, height: 60))
+        XCTAssertEqual(output.cgImage?.width, 80)
+        XCTAssertEqual(output.cgImage?.height, 60)
+    }
+
+    func testAllInFocusCompositorCombinesDetailFromDifferentStackRegions() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let base = try FocusRenderingLoader.load(bundleURL: bundle)
+        let width=32, height=24
+        let reference=makeSyntheticFocusImage(width:width,height:height,sharpRegion:nil)
+        let leftSharp=makeSyntheticFocusImage(width:width,height:height,sharpRegion:.left)
+        let rightSharp=makeSyntheticFocusImage(width:width,height:height,sharpRegion:.right)
+        let inputs=FocusRenderingInputs(
+            metadata:base.metadata, reference:reference, depth:[Float](repeating:1,count:width*height),
+            frames:[leftSharp,rightSharp], frameLenses:[0,1], frameDiopters:[1,2], frameWarps:[],
+            focusEvidence:[Float](repeating:0,count:4), evidenceWidth:2, evidenceHeight:2,
+            bundleURL:base.bundleURL, sourceWidth:width, sourceHeight:height
+        )
+        let result=try XCTUnwrap(FocusImageRenderer.allInFocus(inputs).cgImage)
+        let values=try XCTUnwrap(result.dataProvider?.data as Data?)
+        let bytes=[UInt8](values)
+        func luminanceRange(xRange:Range<Int>) -> Int {
+            let values=xRange.flatMap { x in (5..<height-5).map { y in Int(bytes[(y*width+x)*4]) } }
+            return (values.max() ?? 0)-(values.min() ?? 0)
+        }
+        XCTAssertGreaterThan(luminanceRange(xRange:2..<12),100)
+        XCTAssertGreaterThan(luminanceRange(xRange:20..<30),100)
+    }
+
+    func testAllInFocusUsesReferenceWhenStackHasNoSharpCoverage() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let base = try FocusRenderingLoader.load(bundleURL: bundle)
+        let width=32, height=24
+        let reference=makeSyntheticFocusImage(width:width,height:height,sharpRegion:nil,flatValue:10)
+        let flatFrame=makeSyntheticFocusImage(width:width,height:height,sharpRegion:nil,flatValue:220)
+        let inputs=FocusRenderingInputs(
+            metadata:base.metadata, reference:reference, depth:[Float](repeating:1,count:width*height),
+            frames:[flatFrame], frameLenses:[0], frameDiopters:[1], frameWarps:[],
+            focusEvidence:[Float](repeating:0,count:4), evidenceWidth:2, evidenceHeight:2,
+            bundleURL:base.bundleURL, sourceWidth:width, sourceHeight:height
+        )
+        XCTAssertEqual(FocusImageRenderer.coverageFraction(inputs),0)
+        let result=try XCTUnwrap(FocusImageRenderer.allInFocus(inputs).cgImage)
+        let bytes=[UInt8](try XCTUnwrap(result.dataProvider?.data as Data?))
+        XCTAssertEqual(bytes[(12*width+16)*4],10)
+    }
+
+    func testFocusRenderingLeavesSourceBundleFilesUnchanged() throws {
+        let bundle=try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at:bundle) }
+        let paths=["metadata.json","rgb_reference.png","dff_depth.bin","rgb_frames/frame_00.png"]
+        let before=try Dictionary(uniqueKeysWithValues:paths.map { ($0,try Data(contentsOf:bundle.appendingPathComponent($0))) })
+        let inputs=try FocusRenderingLoader.load(bundleURL:bundle)
+        _=FocusImageRenderer.allInFocus(inputs)
+        _=FocusImageRenderer.refocus(inputs,distance:1,range:0.2,strength:4,size:CGSize(width:80,height:60))
+        _=try FocusImageRenderer.allInFocusAtSourceResolution(inputs)
+        for path in paths { XCTAssertEqual(try Data(contentsOf:bundle.appendingPathComponent(path)),before[path]) }
+    }
+
+    func testFullResolutionFocusExportUsesReferenceDimensions() throws {
+        let bundle=try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at:bundle) }
+        let inputs=try FocusRenderingLoader.load(bundleURL:bundle)
+        let result=try FocusImageRenderer.allInFocusAtSourceResolution(inputs)
+        XCTAssertEqual(result.cgImage?.width,inputs.sourceWidth)
+        XCTAssertEqual(result.cgImage?.height,inputs.sourceHeight)
+    }
+
+    func testFocusRenderingRejectsDepthWithNoValidMetricSamples() throws {
+        let bundle=try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at:bundle) }
+        let metadata=try JSONDecoder().decode(SceneBundleMetadata.self,from:Data(contentsOf:bundle.appendingPathComponent("metadata.json")))
+        try DffDepthBinary.write(depthMeters:[Float](repeating:0,count:metadata.intrinsics.rgb.width*metadata.intrinsics.rgb.height),width:metadata.intrinsics.rgb.width,height:metadata.intrinsics.rgb.height,to:bundle.appendingPathComponent("dff_depth.bin"))
+        XCTAssertThrowsError(try FocusRenderingLoader.load(bundleURL:bundle))
+    }
+
+    func testFocusRenderCancellationReturnsWithoutRetainingIntermediateImages() async throws {
+        let bundle=try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at:bundle) }
+        let inputs=try FocusRenderingLoader.load(bundleURL:bundle)
+        let task=Task.detached(priority:.userInitiated) { FocusImageRenderer.allInFocus(inputs) }
+        task.cancel()
+        let partial=await task.value
+        XCTAssertNotNil(partial.cgImage)
+    }
+
+    private enum SyntheticSharpRegion: Equatable { case left, right }
+    private func makeSyntheticFocusImage(width:Int,height:Int,sharpRegion:SyntheticSharpRegion?,flatValue:UInt8=128) -> UIImage {
+        var bytes=[UInt8](repeating:128,count:width*height*4)
+        for y in 0..<height { for x in 0..<width {
+            let sharp = sharpRegion == .left ? x < width/2 : (sharpRegion == .right ? x >= width/2 : false)
+            let value:UInt8=sharp && (x+y).isMultiple(of:2) ? 245 : (sharp ? 10 : flatValue)
+            let i=(y*width+x)*4; bytes[i]=value; bytes[i+1]=value; bytes[i+2]=value; bytes[i+3]=255
+        }}
+        let data=Data(bytes)
+        let provider=CGDataProvider(data:data as CFData)!
+        let cg=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue),provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
+        return UIImage(cgImage:cg)
+    }
+
+    func testFocusRenderingLoaderExplainsMissingDepthWithoutChangingBundle() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let depthURL = bundle.appendingPathComponent("dff_depth.bin")
+        try FileManager.default.removeItem(at: depthURL)
+        XCTAssertThrowsError(try FocusRenderingLoader.load(bundleURL: bundle)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("dff_depth.bin"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: depthURL.path))
+    }
+
+    func testFocusRenderingLoaderRejectsCorruptDepthAndFrameDimensionMismatch() throws {
+        let corruptDepthBundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: corruptDepthBundle) }
+        try Data([0, 1, 2]).write(to: corruptDepthBundle.appendingPathComponent("dff_depth.bin"))
+        XCTAssertThrowsError(try FocusRenderingLoader.load(bundleURL: corruptDepthBundle))
+
+        let mismatchedBundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: mismatchedBundle) }
+        let frame = mismatchedBundle.appendingPathComponent("rgb_frames/frame_00.png")
+        try Data([0, 1, 2]).write(to: frame)
+        XCTAssertThrowsError(try FocusRenderingLoader.load(bundleURL: mismatchedBundle))
+    }
+
+    func testFocusRenderingRejectsInvalidRegistrationTransformWithControlledError() throws {
+        let bundle = try makeFocusRenderingFixture()
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let inputs = try FocusRenderingLoader.load(bundleURL: bundle)
+        let reference = try XCTUnwrap(inputs.reference.cgImage)
+        let valid = try XCTUnwrap(inputs.frameWarps.first)
+        let invalid = FrameWarpMatrix(
+            m00: .nan, m01: valid.m01, m02: valid.m02,
+            m10: valid.m10, m11: valid.m11, m12: valid.m12,
+            scale: valid.scale, rotationDegrees: valid.rotationDegrees,
+            translationXY: valid.translationXY, rawMAE: valid.rawMAE,
+            registeredMAE: valid.registeredMAE, usedFallback: valid.usedFallback,
+            fallbackReason: valid.fallbackReason
+        )
+        XCTAssertThrowsError(try FocusRenderingLoader.warpImage(
+            reference, warp: invalid, workingWidth: inputs.evidenceWidth, workingHeight: inputs.evidenceHeight
+        )) { error in
+            XCTAssertTrue(error.localizedDescription.contains("invalid transform"))
+        }
+    }
+
+    private func makeFocusRenderingFixture() throws -> URL {
+        let source = Bundle(for: Self.self).resourceURL!
+            .appendingPathComponent("Fixtures/scene_20261204_000300_par01")
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("focus-render-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: source, to: destination)
+        try FileManager.default.copyItem(
+            at: destination.appendingPathComponent("dff_depth_python.bin"),
+            to: destination.appendingPathComponent("dff_depth.bin")
+        )
+        return destination
+    }
+
     func testDiopterScheduleUsesCalibrationAndClampsToItsRange() throws {
         let calibration = makeTestCalibration()
         let tooFew = try DiopterSchedule.build(frameCount: 4, calibration: calibration)

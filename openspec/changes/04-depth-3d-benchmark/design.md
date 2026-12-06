@@ -2,7 +2,7 @@
 
 ## Context
 
-Changes `01` and `02` establish Scene Bundle v1, capturing 30–60 handheld indoor, tabletop, and hallway scenes on iPhone 13 Pro with synchronized focal sweeps and ARKit/LiDAR depth. Each Scene Bundle contains `metadata.json` (including `cameraIntrinsicMatrix`, capture timestamps, lens/focus metadata, and depth grid dimensions), `rgb_reference.png`, `rgb_frames/` (focus-bracketed sweep frames), `lidar_depth.bin` (float32 meters), `lidar_confidence.bin` (uint8 ARKit confidence `{0, 1, 2}`), and `dff_depth.bin` (float32 meters from on-device classical DfF). Track B needs an offline Python evaluation harness (plus an optional on-device CoreML micro-benchmark) to compare classical DfF, neural DfF, and Monocular Depth Foundation Models (Mono-FMs) on both 2D accuracy and 3D geometry, and to write a standardized `mono_fm_depth.bin` back into each Scene Bundle for downstream Track A VQA.
+Changes `01` and `02` establish Scene Bundle v1, capturing 30–60 handheld indoor, tabletop, and hallway scenes on iPhone 13 Pro with synchronized focal sweeps and ARKit/LiDAR depth. Each Scene Bundle contains `metadata.json` (including `cameraIntrinsicMatrix`, capture timestamps, lens/focus metadata, and depth grid dimensions), `rgb_reference.png`, `rgb_frames/` (focus-bracketed sweep frames), `lidar_depth.bin` (float32 meters), `lidar_confidence.bin` (uint8 ARKit confidence `{0, 1, 2}`), and `dff_depth.bin` (float32 meters from on-device classical DfF). The Depth & 3D Benchmark needs an offline Python evaluation harness (plus an optional on-device CoreML micro-benchmark) to compare classical DfF, neural DfF, and Monocular Depth Foundation Models (Mono-FMs) on both 2D accuracy and 3D geometry, and to write a standardized `mono_fm_depth.bin` back into each Scene Bundle for the downstream Spatial Reasoning Benchmark.
 
 ## Goals / Non-Goals
 
@@ -14,12 +14,12 @@ Changes `01` and `02` establish Scene Bundle v1, capturing 30–60 handheld indo
   4. Metric Mono-FMs (Apple Depth Pro using `intrinsics.rgb` focal length).
 - Stratify 2D metrics (`AbsRel`, `SqRel`, `RMSE`, `RMSE_log`, `delta < 1.25`, `delta < 1.25^2`, `delta < 1.25^3`) by confidence (`>= 1`, `== 2`), depth range (`<0.5m` near-field vs `0.5-3.0m` mid-range), and failure-mode strata (low-texture surfaces, handheld motion).
 - Evaluate 3D reconstruction quality by back-projecting RGB + depth maps via `intrinsics.rgb` (and `intrinsics.lidar` for the LiDAR reference cloud), computing symmetric Chamfer Distance and F-score against LiDAR point clouds, and exporting `.ply` point clouds.
-- Export standardized `mono_fm_depth.bin` (little-endian float32 meters matching the `(H_rgb, W_rgb)` grid of `rgb_reference.png` and `dff_depth.bin`) into each Scene Bundle for Track A VQA.
+- Export standardized `mono_fm_depth.bin` (little-endian float32 meters matching the `(H_rgb, W_rgb)` grid of `rgb_reference.png` and `dff_depth.bin`) into each Scene Bundle for the Spatial Reasoning Benchmark.
 - Support optional iPhone 13 Pro CoreML Depth Anything V2 Small latency/RAM/thermal comparison against classical DfF.
 
 **Non-Goals:**
 - Training or fine-tuning neural DfF or Mono-FM weights on captured Scene Bundles (evaluation uses pretrained checkpoints only).
-- Implementing Track A VQA reasoning, prompting, or VLM evaluation logic inside this change.
+- Implementing VQA reasoning, prompting, or VLM evaluation logic for the Spatial Reasoning Benchmark inside this change.
 - Modifying the core iOS capture pipeline or altering existing Scene Bundle v1 input files (`lidar_depth.bin`, `dff_depth.bin`, `rgb_frames/`, `metadata.json`).
 - Requiring full-scene SLAM or multi-view pose optimization across separate captures; 3D evaluation compares single-sweep point clouds in the reference camera frame.
 
@@ -28,7 +28,7 @@ Changes `01` and `02` establish Scene Bundle v1, capturing 30–60 handheld indo
 1. **Scene Bundle v1 Loader & Coordinate Alignment**:
    - `rgb_reference.png`, `rgb_frames/`, `dff_depth.bin`, and exported `mono_fm_depth.bin` share the canonical RGB reference grid `(H_rgb, W_rgb)` declared in `metadata.json` (`intrinsics.rgb`), with depth files stored as row-major little-endian `float32` meters.
    - `lidar_depth.bin` and `lidar_confidence.bin` are captured at native LiDAR resolution `(H_d, W_d)` with `intrinsics.lidar` (which has a distinct FOV/crop from `intrinsics.rgb`). Using `project_lidar_to_grid(...)` from `focusfusion_dff.bundle`, the loader projects LiDAR depth and confidence onto `(H_rgb, W_rgb)` via `K_lidar_scaled * inv(K_rgb_scaled)` for 2D stratified evaluation, and resizes model predictions bilinearly to `(H_rgb, W_rgb)` before computing 2D/3D metrics or writing `mono_fm_depth.bin`.
-   - *Rationale*: Matches `02-classical-dff-calibration` and `03-ondevice-vlm-runner` (`SceneBundleV1Input.swift`), keeps `lidar_depth.bin` unmodified, avoids FOV-crop misalignment, and ensures `mono_fm_depth.bin` is byte-for-byte grid-compatible with `dff_depth.bin` and `rgb_reference.png` for Track A.
+   - *Rationale*: Matches `02-classical-dff-calibration` and `03-ondevice-vlm-runner` (`SceneBundleV1Input.swift`), keeps `lidar_depth.bin` unmodified, avoids FOV-crop misalignment, and ensures `mono_fm_depth.bin` is byte-for-byte grid-compatible with `dff_depth.bin` and `rgb_reference.png` for the Spatial Reasoning Benchmark.
 
 2. **Pluggable Depth Method Adapters & Alignment Modes**:
    - Define a uniform adapter interface returning metric `float32` depth maps `(H_rgb, W_rgb)` in meters:
@@ -38,10 +38,10 @@ Changes `01` and `02` establish Scene Bundle v1, capturing 30–60 handheld indo
      - `MetricMonoFMAdapter`: runs Apple Depth Pro on `rgb_reference.png` passing `fx` derived from `intrinsics.rgb` so predictions are directly metric without LiDAR fitting.
    - *Rationale*: Separates true metric generalization (Classical DfF, Neural DfF, Depth Pro) from oracle-aligned upper bounds (median/affine-aligned Depth Anything V2).
 
-3. **Canonical Track A Export (`mono_fm_depth.bin`)**:
+3. **Canonical Spatial Reasoning Benchmark Export (`mono_fm_depth.bin`)**:
    - Designate the primary metric Mono-FM backend (default: Apple Depth Pro using saved `intrinsics.rgb`; configurable to a fallback calibrated Mono-FM if Depth Pro is unavailable) as the source for `<scene_dir>/mono_fm_depth.bin`.
    - Write via atomic temp-file rename after asserting shape `(H_rgb, W_rgb)`, dtype `float32`, finite values on valid regions, and positive depth bounds.
-   - *Rationale*: Track A VQA requires metric depth in meters aligned with `rgb_reference.png` and `dff_depth.bin` without leaking LiDAR ground truth into test-time scale fitting.
+   - *Rationale*: Spatial Reasoning Benchmark VQA requires metric depth in meters aligned with `rgb_reference.png` and `dff_depth.bin` without leaking LiDAR ground truth into test-time scale fitting.
 
 4. **Stratified 2D & Failure-Mode Evaluation**:
    - Mask valid pixels per stratum on the projected LiDAR grid `(H_rgb, W_rgb)`: `conf >= 1` (`lidar_confidence >= 1` & `0 < lidar_depth < max_depth`), `conf == 2`, near-field (`0 < lidar_depth < 0.5`), and mid-range (`0.5 <= lidar_depth <= 3.0`).

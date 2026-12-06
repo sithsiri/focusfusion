@@ -250,6 +250,14 @@ def test_end_to_end_multi_scene_benchmark_runner_and_cli(tmp_path: Path) -> None
     cli_out = tmp_path / "cli_out"
     python_root = Path(__file__).resolve().parents[1]
     env = {"PYTHONPATH": str(python_root), "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
+    cli_help = subprocess.run(
+        [sys.executable, "-m", "focusfusion_eval.cli", "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert "FocusFusion Depth & 3D Benchmark CLI" in cli_help.stdout
     subprocess.run(
         [
             sys.executable,
