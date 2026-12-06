@@ -56,6 +56,10 @@ struct RegisteredLumaStack {
     let frameWarps: [FrameWarpMatrix]
     let breathingSlope: Float
     let breathingIntercept: Float
+
+    var validWarpCount: Int {
+        frameWarps.reduce(0) { $0 + ($1.usedFallback ? 0 : 1) }
+    }
 }
 
 enum FocalStackRegistration {
@@ -109,11 +113,137 @@ enum FocalStackRegistration {
         return bgraBytesToBT709Luma(scaledBGRA, pixelCount: targetWidth * targetHeight)
     }
 
+    static func downsampleBGRAPixelBufferToLumaU8(
+        _ pixelBuffer: CVPixelBuffer,
+        targetWidth: Int,
+        targetHeight: Int
+    ) throws -> [UInt8] {
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0, targetWidth > 0, targetHeight > 0 else {
+            throw DffPipelineError.invalidInputFrames("Invalid dimensions \(srcWidth)x\(srcHeight) -> \(targetWidth)x\(targetHeight)")
+        }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            throw DffPipelineError.invalidInputFrames("Missing CVPixelBuffer base address")
+        }
+
+        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let dstBytesPerRow = targetWidth * 4
+        var scaledBGRA = [UInt8](repeating: 0, count: dstBytesPerRow * targetHeight)
+
+        let vImageErr: vImage_Error = scaledBGRA.withUnsafeMutableBytes { dstRaw in
+            var srcBuf = vImage_Buffer(
+                data: baseAddress,
+                height: vImagePixelCount(srcHeight),
+                width: vImagePixelCount(srcWidth),
+                rowBytes: srcBytesPerRow
+            )
+            var dstBuf = vImage_Buffer(
+                data: dstRaw.baseAddress,
+                height: vImagePixelCount(targetHeight),
+                width: vImagePixelCount(targetWidth),
+                rowBytes: dstBytesPerRow
+            )
+            if srcWidth == targetWidth && srcHeight == targetHeight {
+                return vImageCopyBuffer(&srcBuf, &dstBuf, 4, vImage_Flags(kvImageNoFlags))
+            }
+            return vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling))
+        }
+
+        guard vImageErr == kvImageNoError else {
+            throw DffPipelineError.invalidInputFrames("vImageScale_ARGB8888 failed with error \(vImageErr)")
+        }
+
+        return bgraBytesToBT709LumaU8(scaledBGRA, pixelCount: targetWidth * targetHeight)
+    }
+
     static func downsampleCGImageToLuma(
         _ image: CGImage,
         targetWidth: Int,
         targetHeight: Int
     ) throws -> [Float] {
+        let bgraBytes = try renderCGImageToBGRA(image, targetWidth: targetWidth, targetHeight: targetHeight)
+        return bgraBytesToBT709Luma(bgraBytes, pixelCount: targetWidth * targetHeight)
+    }
+
+    static func downsampleCGImageToLumaU8(
+        _ image: CGImage,
+        targetWidth: Int,
+        targetHeight: Int
+    ) throws -> [UInt8] {
+        let bgraBytes = try renderCGImageToBGRA(image, targetWidth: targetWidth, targetHeight: targetHeight)
+        return bgraBytesToBT709LumaU8(bgraBytes, pixelCount: targetWidth * targetHeight)
+    }
+
+    static func downsampleU8ToPlanarF(
+        _ lumaU8: [UInt8],
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Int,
+        dstHeight: Int
+    ) -> [Float] {
+        let srcCount = srcWidth * srcHeight
+        guard srcWidth > 0, srcHeight > 0, dstWidth > 0, dstHeight > 0, lumaU8.count >= srcCount else {
+            return []
+        }
+
+        let scaledU8: [UInt8]
+        if srcWidth == dstWidth && srcHeight == dstHeight {
+            scaledU8 = lumaU8
+        } else {
+            var tmp = [UInt8](repeating: 0, count: dstWidth * dstHeight)
+            var mutableSrc = lumaU8
+            let err = mutableSrc.withUnsafeMutableBytes { sRaw in
+                tmp.withUnsafeMutableBytes { dRaw in
+                    var sBuf = vImage_Buffer(
+                        data: sRaw.baseAddress,
+                        height: vImagePixelCount(srcHeight),
+                        width: vImagePixelCount(srcWidth),
+                        rowBytes: srcWidth
+                    )
+                    var dBuf = vImage_Buffer(
+                        data: dRaw.baseAddress,
+                        height: vImagePixelCount(dstHeight),
+                        width: vImagePixelCount(dstWidth),
+                        rowBytes: dstWidth
+                    )
+                    return vImageScale_Planar8(&sBuf, &dBuf, nil, vImage_Flags(kvImageHighQualityResampling))
+                }
+            }
+            if err == kvImageNoError {
+                scaledU8 = tmp
+            } else {
+                var srcF = [Float](repeating: 0, count: srcCount)
+                lumaU8.withUnsafeBufferPointer { ptr in
+                    guard let base = ptr.baseAddress else { return }
+                    vDSP_vfltu8(base, 1, &srcF, 1, vDSP_Length(srcCount))
+                }
+                var scale: Float = 1.0 / 255.0
+                vDSP_vsmul(srcF, 1, &scale, &srcF, 1, vDSP_Length(srcCount))
+                return downsamplePlanarF(srcF, srcWidth: srcWidth, srcHeight: srcHeight, dstWidth: dstWidth, dstHeight: dstHeight)
+            }
+        }
+
+        let dstCount = dstWidth * dstHeight
+        var out = [Float](repeating: 0, count: dstCount)
+        scaledU8.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            vDSP_vfltu8(base, 1, &out, 1, vDSP_Length(dstCount))
+        }
+        var scale: Float = 1.0 / 255.0
+        vDSP_vsmul(out, 1, &scale, &out, 1, vDSP_Length(dstCount))
+        return out
+    }
+
+    private static func renderCGImageToBGRA(
+        _ image: CGImage,
+        targetWidth: Int,
+        targetHeight: Int
+    ) throws -> [UInt8] {
         let srcWidth = image.width
         let srcHeight = image.height
         guard srcWidth > 0, srcHeight > 0, targetWidth > 0, targetHeight > 0 else {
@@ -143,7 +273,7 @@ enum FocalStackRegistration {
         guard drew else {
             throw DffPipelineError.invalidInputFrames("Failed to draw CGImage into BGRA buffer")
         }
-        return bgraBytesToBT709Luma(bgraBytes, pixelCount: targetWidth * targetHeight)
+        return bgraBytes
     }
 
     static func loadCGImage(at url: URL) throws -> CGImage {
@@ -177,6 +307,35 @@ enum FocalStackRegistration {
         return out
     }
 
+    /// Vectorized BT.709 UInt8 luminance extraction from BGRA8 (`[0, 255]`).
+    static func bgraBytesToBT709LumaU8(_ bgra: [UInt8], pixelCount: Int) -> [UInt8] {
+        var bPlanar = [Float](repeating: 0, count: pixelCount)
+        var gPlanar = [Float](repeating: 0, count: pixelCount)
+        var rPlanar = [Float](repeating: 0, count: pixelCount)
+        var lumaF = [Float](repeating: 0, count: pixelCount)
+        var out = [UInt8](repeating: 0, count: pixelCount)
+
+        bgra.withUnsafeBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return }
+            vDSP_vfltu8(base, 4, &bPlanar, 1, vDSP_Length(pixelCount))
+            vDSP_vfltu8(base.advanced(by: 1), 4, &gPlanar, 1, vDSP_Length(pixelCount))
+            vDSP_vfltu8(base.advanced(by: 2), 4, &rPlanar, 1, vDSP_Length(pixelCount))
+        }
+
+        var wb: Float = 0.0722
+        var wg: Float = 0.7152
+        var wr: Float = 0.2126
+        vDSP_vsmul(bPlanar, 1, &wb, &lumaF, 1, vDSP_Length(pixelCount))
+        vDSP_vsma(gPlanar, 1, &wg, lumaF, 1, &lumaF, 1, vDSP_Length(pixelCount))
+        vDSP_vsma(rPlanar, 1, &wr, lumaF, 1, &lumaF, 1, vDSP_Length(pixelCount))
+
+        var lo: Float = 0
+        var hi: Float = 255
+        vDSP_vclip(lumaF, 1, &lo, &hi, &lumaF, 1, vDSP_Length(pixelCount))
+        vDSP_vfixru8(lumaF, 1, &out, 1, vDSP_Length(pixelCount))
+        return out
+    }
+
     /// Computes affine+scale inverse warps (reference -> source) using a focus-breathing
     /// scale prior combined with Vision registration and low-texture fallbacks.
     static func estimateStackWarps(
@@ -197,8 +356,12 @@ enum FocalStackRegistration {
         let sortedLumas = sortedIndices.map { frameLumas[$0] }
         let sortedLens = sortedIndices.map { lensPositions[$0] }
 
-        let regW = min(width, settings.registrationWidth)
-        let regH = min(height, settings.registrationHeight)
+        let regIsPortrait = height > width
+        let settingsIsPortrait = settings.registrationHeight > settings.registrationWidth
+        let orientedCapW = (regIsPortrait != settingsIsPortrait) ? settings.registrationHeight : settings.registrationWidth
+        let orientedCapH = (regIsPortrait != settingsIsPortrait) ? settings.registrationWidth : settings.registrationHeight
+        let regW = min(width, orientedCapW)
+        let regH = min(height, orientedCapH)
         let useDownsampledReg = (regW < width || regH < height)
         let scaleUpX = Float(width) / Float(regW)
         let scaleUpY = Float(height) / Float(regH)
@@ -217,76 +380,126 @@ enum FocalStackRegistration {
             : referenceLuma
         let refGrad = meanGradientMagnitude(refReg, width: regW, height: regH)
         let refCI = makeGrayscaleCIImage(from: refReg, width: regW, height: regH)
+        let lkPyramid = SimilarityLKPyramid(reference: refReg, width: regW, height: regH)
 
-        var warps: [FrameWarpMatrix] = []
-        warps.reserveCapacity(sortedLumas.count)
+        var candidateWarps: [(Float, Float, Float, Float, Float, Float)] = []
+        candidateWarps.reserveCapacity(sortedLumas.count)
+        var rawMAEs: [Float] = []
+        rawMAEs.reserveCapacity(sortedLumas.count)
+        var regMAEs: [Float] = []
+        regMAEs.reserveCapacity(sortedLumas.count)
+        var validFlags: [Bool] = []
+        validFlags.reserveCapacity(sortedLumas.count)
+        var fallbackReasons: [String?] = []
+        fallbackReasons.reserveCapacity(sortedLumas.count)
+        var srcRegCache: [[Float]] = []
+        srcRegCache.reserveCapacity(sortedLumas.count)
 
         for idx in sortedLumas.indices {
             let srcWork = sortedLumas[idx]
             let srcReg: [Float] = useDownsampledReg
                 ? downsamplePlanarF(srcWork, srcWidth: width, srcHeight: height, dstWidth: regW, dstHeight: regH)
                 : srcWork
+            srcRegCache.append(srcReg)
+
             let u = sortedLens[idx]
             let priorScale = min(max(slope * u + intercept, settings.minScale), settings.maxScale)
             let fallbackReg = centerScaleWarp(scale: priorScale, cx: cxReg, cy: cyReg)
-            let fallbackWork = centerScaleWarp(scale: priorScale, cx: cxWork, cy: cyWork)
             let rawMAE = meanAbsoluteError(refReg, srcReg)
+            let fallbackMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: fallbackReg, width: regW, height: regH)
+            rawMAEs.append(rawMAE)
 
             let srcGrad = meanGradientMagnitude(srcReg, width: regW, height: regH)
             if srcGrad < settings.minGradientEnergy || refGrad < settings.minGradientEnergy {
-                let regMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: fallbackReg, width: regW, height: regH)
-                warps.append(
-                    makeFrameWarpMatrix(
-                        warp: fallbackWork,
-                        cx: cxWork,
-                        cy: cyWork,
-                        rawMAE: rawMAE,
-                        registeredMAE: regMAE,
-                        usedFallback: true,
-                        fallbackReason: String(format: "low texture (grad=%.5f)", srcGrad)
-                    )
-                )
+                candidateWarps.append(fallbackReg)
+                regMAEs.append(fallbackMAE)
+                validFlags.append(false)
+                fallbackReasons.append(String(format: "low texture (grad=%.5f)", srcGrad))
                 continue
             }
 
-            // Pre-scale source by focus-breathing prior so Vision sees minimal magnification difference
-            let preScaledSrc = warpLumaAccelerate(srcReg, warp: fallbackReg, width: regW, height: regH)
-            let preCI = makeGrayscaleCIImage(from: preScaledSrc, width: regW, height: regH)
-
-            var chosenReg = fallbackReg
+            var bestWarp = fallbackReg
+            var bestMAE = fallbackMAE
             var usedFallback = true
-            var reason: String? = "registration unavailable"
+            var reason: String? = "registration did not improve over prior"
 
-            if let deltaTransform = estimateVisionAffineTransform(reference: refCI, floating: preCI, width: regW, height: regH) {
-                let composed = composeInverseWarps(prior: fallbackReg, visionResidualInverse: deltaTransform)
-                if let validationError = validateAffine(composed, cx: cxReg, cy: cyReg, width: regW, height: regH, settings: settings) {
-                    reason = validationError
-                } else {
-                    let candidateMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: composed, width: regW, height: regH)
-                    if candidateMAE <= rawMAE * 1.25 || candidateMAE <= 0.08 {
-                        chosenReg = composed
-                        usedFallback = false
-                        reason = nil
+            // 1. Primary solver: fast Accelerate inverse-compositional 4-DOF similarity Lucas-Kanade pyramid
+            if let lkWarp = lkPyramid.align(source: srcReg, initWarp: fallbackReg),
+               validateAffine(lkWarp, cx: cxReg, cy: cyReg, width: regW, height: regH, settings: settings) == nil {
+                let lkMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: lkWarp, width: regW, height: regH)
+                if lkMAE <= min(rawMAE, fallbackMAE) * 1.02 {
+                    bestWarp = lkWarp
+                    bestMAE = lkMAE
+                    usedFallback = false
+                    reason = nil
+                }
+            }
+
+            // 2. Fallback / refinement check with Vision only if LK did not produce a valid improvement
+            if usedFallback {
+                let preScaledSrc = warpLumaAccelerate(srcReg, warp: fallbackReg, width: regW, height: regH)
+                let preCI = makeGrayscaleCIImage(from: preScaledSrc, width: regW, height: regH)
+
+                if let deltaTransform = estimateVisionAffineTransform(reference: refCI, floating: preCI, width: regW, height: regH) {
+                    let composed = composeInverseWarps(prior: fallbackReg, visionResidualInverse: deltaTransform)
+                    if let validationError = validateAffine(composed, cx: cxReg, cy: cyReg, width: regW, height: regH, settings: settings) {
+                        if usedFallback { reason = validationError }
                     } else {
-                        reason = String(format: "residual worsened (%.4f > %.4f)", candidateMAE, rawMAE)
+                        let candidateMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: composed, width: regW, height: regH)
+                        if candidateMAE < bestMAE && candidateMAE <= rawMAE * 1.02 {
+                            bestWarp = composed
+                            bestMAE = candidateMAE
+                            usedFallback = false
+                            reason = nil
+                        }
+                    }
+                }
+
+                if usedFallback, let transDelta = estimateVisionTranslationTransform(reference: refCI, floating: preCI, width: regW, height: regH) {
+                    let composed = composeInverseWarps(prior: fallbackReg, visionResidualInverse: transDelta)
+                    if validateAffine(composed, cx: cxReg, cy: cyReg, width: regW, height: regH, settings: settings) == nil {
+                        let candidateMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: composed, width: regW, height: regH)
+                        if candidateMAE < bestMAE && candidateMAE <= rawMAE * 1.02 {
+                            bestWarp = composed
+                            bestMAE = candidateMAE
+                            usedFallback = false
+                            reason = nil
+                        }
                     }
                 }
             }
 
-            // If full affine/homography failed, try translation-only Vision refinement on top of breathing prior
-            if usedFallback, let transDelta = estimateVisionTranslationTransform(reference: refCI, floating: preCI, width: regW, height: regH) {
-                let composed = composeInverseWarps(prior: fallbackReg, visionResidualInverse: transDelta)
-                if validateAffine(composed, cx: cxReg, cy: cyReg, width: regW, height: regH, settings: settings) == nil {
-                    let candidateMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: composed, width: regW, height: regH)
-                    if candidateMAE <= rawMAE * 1.25 || candidateMAE <= 0.08 {
-                        chosenReg = composed
-                        usedFallback = false
-                        reason = nil
-                    }
-                }
+            candidateWarps.append(bestWarp)
+            regMAEs.append(bestMAE)
+            validFlags.append(!usedFallback)
+            fallbackReasons.append(reason)
+        }
+
+        // Re-anchor / fit breathing model across valid frames (matching Python _fit_breathing_model)
+        let candidateScales = candidateWarps.map { m in
+            sqrt(max(m.0 * m.4 - m.1 * m.3, 1e-12))
+        }
+        let (fittedSlope, fittedIntercept) = fitBreathingModel(
+            lensPositions: sortedLens,
+            scales: candidateScales,
+            validMask: validFlags,
+            defaultSlope: slope,
+            fallbackIntercept: intercept
+        )
+
+        var warps: [FrameWarpMatrix] = []
+        warps.reserveCapacity(sortedLumas.count)
+        for idx in sortedLumas.indices {
+            var chosenReg = candidateWarps[idx]
+            var finalMAE = regMAEs[idx]
+            let usedFallback = !validFlags[idx]
+            if usedFallback {
+                let u = sortedLens[idx]
+                let reanchoredScale = min(max(fittedSlope * u + fittedIntercept, settings.minScale), settings.maxScale)
+                chosenReg = centerScaleWarp(scale: reanchoredScale, cx: cxReg, cy: cyReg)
+                finalMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcRegCache[idx], warp: chosenReg, width: regW, height: regH)
             }
 
-            let finalMAE = evalWarpedMAE(referenceLuma: refReg, srcLuma: srcReg, warp: chosenReg, width: regW, height: regH)
             // Scale translation from registration grid back to working resolution
             let chosenWork = (
                 chosenReg.0,
@@ -301,10 +514,10 @@ enum FocalStackRegistration {
                     warp: chosenWork,
                     cx: cxWork,
                     cy: cyWork,
-                    rawMAE: rawMAE,
+                    rawMAE: rawMAEs[idx],
                     registeredMAE: finalMAE,
                     usedFallback: usedFallback,
-                    fallbackReason: reason
+                    fallbackReason: fallbackReasons[idx]
                 )
             )
         }
@@ -316,9 +529,76 @@ enum FocalStackRegistration {
             frameLumas: sortedLumas,
             lensPositions: sortedLens,
             frameWarps: warps,
-            breathingSlope: slope,
-            breathingIntercept: intercept
+            breathingSlope: fittedSlope,
+            breathingIntercept: fittedIntercept
         )
+    }
+
+    static func fitBreathingModel(
+        lensPositions: [Float],
+        frameWarps: [FrameWarpMatrix],
+        defaultSlope: Float = -0.082
+    ) -> (slope: Float, intercept: Float) {
+        let count = min(lensPositions.count, frameWarps.count)
+        let uSlice = Array(lensPositions.prefix(count))
+        let scales = frameWarps.prefix(count).map(\.scale)
+        let validMask = frameWarps.prefix(count).map { !$0.usedFallback }
+        return fitBreathingModel(
+            lensPositions: uSlice,
+            scales: scales,
+            validMask: validMask,
+            defaultSlope: defaultSlope
+        )
+    }
+
+    static func fitBreathingModel(
+        lensPositions: [Float],
+        scales: [Float],
+        validMask: [Bool],
+        defaultSlope: Float,
+        fallbackIntercept: Float? = nil
+    ) -> (slope: Float, intercept: Float) {
+        let validIndices = validMask.indices.filter { validMask[$0] && $0 < lensPositions.count && $0 < scales.count }
+        if validIndices.count >= 3 {
+            let us = validIndices.map { Double(lensPositions[$0]) }
+            let ss = validIndices.map { Double(scales[$0]) }
+            if let uMin = us.min(), let uMax = us.max(), (uMax - uMin) > 1e-3 {
+                let n = Double(us.count)
+                let meanU = us.reduce(0, +) / n
+                let meanS = ss.reduce(0, +) / n
+                var num = 0.0
+                var den = 0.0
+                for i in us.indices {
+                    let du = us[i] - meanU
+                    num += du * (ss[i] - meanS)
+                    den += du * du
+                }
+                if den > 1e-12 {
+                    let sFit = num / den
+                    let iFit = meanS - sFit * meanU
+                    if sFit >= -0.25 && sFit <= 0.10 {
+                        return (Float(sFit), Float(iFit))
+                    }
+                }
+            }
+        }
+        if !validIndices.isEmpty {
+            let u0 = medianValue(validIndices.map { lensPositions[$0] })
+            let s0 = medianValue(validIndices.map { scales[$0] })
+            return (defaultSlope, s0 - defaultSlope * u0)
+        }
+        let uMid = lensPositions.isEmpty ? 0.5 : medianValue(lensPositions)
+        return (defaultSlope, fallbackIntercept ?? (1.0 - defaultSlope * uMid))
+    }
+
+    private static func medianValue(_ values: [Float]) -> Float {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 1 {
+            return sorted[mid]
+        }
+        return 0.5 * (sorted[mid - 1] + sorted[mid])
     }
 
     // MARK: - Vision Helpers
@@ -364,17 +644,20 @@ enum FocalStackRegistration {
             }
             // obs.warpTransform is column-major simd_float3x3 mapping floating -> reference in bottom-left pixel coords
             let m = obs.warpTransform
-            // Reject strong perspective tilt (last row should be near [0, 0, 1])
-            if abs(m.columns.0.z) > 1e-3 || abs(m.columns.1.z) > 1e-3 || abs(m.columns.2.z - 1.0) > 1e-2 {
+            let w = m.columns.2.z
+            guard w.isFinite, abs(w) > 1e-4 else { return nil }
+            let invW = 1.0 / w
+            // Reject strong perspective tilt (last row normalized should be near [0, 0, 1])
+            if abs(m.columns.0.z * invW) > 1e-3 || abs(m.columns.1.z * invW) > 1e-3 || abs(w - 1.0) > 2e-2 {
                 return nil
             }
             let aff = CGAffineTransform(
-                a: CGFloat(m.columns.0.x),
-                b: CGFloat(m.columns.0.y),
-                c: CGFloat(m.columns.1.x),
-                d: CGFloat(m.columns.1.y),
-                tx: CGFloat(m.columns.2.x),
-                ty: CGFloat(m.columns.2.y)
+                a: CGFloat(m.columns.0.x * invW),
+                b: CGFloat(m.columns.0.y * invW),
+                c: CGFloat(m.columns.1.x * invW),
+                d: CGFloat(m.columns.1.y * invW),
+                tx: CGFloat(m.columns.2.x * invW),
+                ty: CGFloat(m.columns.2.y * invW)
             )
             return visionTransformToTopLeftInverse(aff, width: width, height: height)
         } catch {
@@ -674,5 +957,327 @@ enum FocalStackRegistration {
     ) -> Float {
         let warped = warpLumaAccelerate(srcLuma, warp: warp, width: width, height: height)
         return meanAbsoluteError(referenceLuma, warped)
+    }
+
+    private static func smooth3x3(_ src: [Float], width: Int, height: Int) -> [Float] {
+        guard width >= 3, height >= 3 else { return src }
+        let count = width * height
+        var horiz = [Float](repeating: 0, count: count)
+        var out = [Float](repeating: 0, count: count)
+        for y in 0..<height {
+            let row = y * width
+            horiz[row] = 0.75 * src[row] + 0.25 * src[row + 1]
+            for x in 1..<(width - 1) {
+                horiz[row + x] = 0.25 * src[row + x - 1] + 0.5 * src[row + x] + 0.25 * src[row + x + 1]
+            }
+            horiz[row + width - 1] = 0.25 * src[row + width - 2] + 0.75 * src[row + width - 1]
+        }
+        for y in 0..<height {
+            let ym = max(0, y - 1) * width
+            let y0 = y * width
+            let yp = min(height - 1, y + 1) * width
+            for x in 0..<width {
+                out[y0 + x] = 0.25 * horiz[ym + x] + 0.5 * horiz[y0 + x] + 0.25 * horiz[yp + x]
+            }
+        }
+        return out
+    }
+}
+
+/// Fast Accelerate/vDSP inverse-compositional 4-DOF similarity (dx, dy, dScale, dTheta)
+/// coarse-to-fine Lucas-Kanade pyramid for cross-focus focal stack registration.
+private final class SimilarityLKPyramid {
+    private struct Level {
+        let width: Int
+        let height: Int
+        let cx: Float
+        let cy: Float
+        let ref: [Float]
+        let j0: [Float]
+        let j1: [Float]
+        let j2: [Float]
+        let j3: [Float]
+        let invH: [Double] // 4x4 row-major inverse Hessian
+        let maxIterations: Int
+    }
+
+    private let levels: [Level]
+
+    init(reference: [Float], width: Int, height: Int) {
+        var built: [Level] = []
+        var curW = width
+        var curH = height
+        var curRef = Self.gaussianBlur1D2D(reference, width: width, height: height)
+
+        let maxLevels = (min(width, height) >= 160) ? 3 : ((min(width, height) >= 60) ? 2 : 1)
+        for lvlIdx in 0..<maxLevels {
+            if lvlIdx > 0 {
+                let nextW = max(16, curW / 2)
+                let nextH = max(16, curH / 2)
+                curRef = FocalStackRegistration.downsamplePlanarF(curRef, srcWidth: curW, srcHeight: curH, dstWidth: nextW, dstHeight: nextH)
+                curW = nextW
+                curH = nextH
+            }
+            let iters = (lvlIdx == maxLevels - 1) ? 14 : ((lvlIdx == 0) ? 6 : 10)
+            if let lvl = Self.buildLevel(ref: curRef, width: curW, height: curH, maxIterations: iters) {
+                built.append(lvl)
+            }
+        }
+        // Store coarse -> fine order
+        self.levels = built.reversed()
+    }
+
+    func align(
+        source: [Float],
+        initWarp: (Float, Float, Float, Float, Float, Float)
+    ) -> (Float, Float, Float, Float, Float, Float)? {
+        guard !levels.isEmpty, let finest = levels.last else { return nil }
+        let srcFine = Self.gaussianBlur1D2D(source, width: finest.width, height: finest.height)
+
+        var srcPyr: [[Float]] = []
+        srcPyr.reserveCapacity(levels.count)
+        // Build fine -> coarse then reverse to match `levels`
+        var curSrc = srcFine
+        var curW = finest.width
+        var curH = finest.height
+        for (i, lvl) in levels.reversed().enumerated() {
+            if i > 0 {
+                curSrc = FocalStackRegistration.downsamplePlanarF(curSrc, srcWidth: curW, srcHeight: curH, dstWidth: lvl.width, dstHeight: lvl.height)
+                curW = lvl.width
+                curH = lvl.height
+            }
+            srcPyr.append(curSrc)
+        }
+        let coarseToFineSrc = Array(srcPyr.reversed())
+
+        // Scale initWarp down from finest level to coarsest level
+        let coarsest = levels[0]
+        var warp = Self.scaleWarp(
+            initWarp,
+            fromWidth: finest.width,
+            fromHeight: finest.height,
+            toWidth: coarsest.width,
+            toHeight: coarsest.height
+        )
+
+        var e = [Float]()
+        for (lvlIdx, lvl) in levels.enumerated() {
+            let n = lvl.width * lvl.height
+            if e.count != n {
+                e = [Float](repeating: 0, count: n)
+            }
+            let srcImg = coarseToFineSrc[lvlIdx]
+
+            for _ in 0..<lvl.maxIterations {
+                let warped = FocalStackRegistration.warpLumaAccelerate(srcImg, warp: warp, width: lvl.width, height: lvl.height)
+                // e = warped - ref (zero-mean adjusted for mild illumination drift)
+                vDSP_vsub(lvl.ref, 1, warped, 1, &e, 1, vDSP_Length(n))
+                var meanE: Float = 0
+                vDSP_meanv(e, 1, &meanE, vDSP_Length(n))
+                var negMean = -meanE
+                vDSP_vsadd(e, 1, &negMean, &e, 1, vDSP_Length(n))
+
+                var b0: Float = 0
+                var b1: Float = 0
+                var b2: Float = 0
+                var b3: Float = 0
+                vDSP_dotpr(lvl.j0, 1, e, 1, &b0, vDSP_Length(n))
+                vDSP_dotpr(lvl.j1, 1, e, 1, &b1, vDSP_Length(n))
+                vDSP_dotpr(lvl.j2, 1, e, 1, &b2, vDSP_Length(n))
+                vDSP_dotpr(lvl.j3, 1, e, 1, &b3, vDSP_Length(n))
+
+                let invH = lvl.invH
+                let dtx = Float(invH[0] * Double(b0) + invH[1] * Double(b1) + invH[2] * Double(b2) + invH[3] * Double(b3))
+                let dty = Float(invH[4] * Double(b0) + invH[5] * Double(b1) + invH[6] * Double(b2) + invH[7] * Double(b3))
+                let ds = Float(invH[8] * Double(b0) + invH[9] * Double(b1) + invH[10] * Double(b2) + invH[11] * Double(b3))
+                let dtheta = Float(invH[12] * Double(b0) + invH[13] * Double(b1) + invH[14] * Double(b2) + invH[15] * Double(b3))
+
+                guard dtx.isFinite, dty.isFinite, ds.isFinite, dtheta.isFinite else { break }
+                // Guard against unstable steps
+                if abs(dtx) > Float(lvl.width) * 0.15 || abs(dty) > Float(lvl.height) * 0.15 || abs(ds) > 0.15 || abs(dtheta) > 0.20 {
+                    break
+                }
+
+                // Inverse incremental similarity W(dp)^-1 composed as W <- W * W(dp)^-1
+                let invScale = 1.0 / max(1.0 + ds, 0.5)
+                let c = cos(-dtheta)
+                let s = sin(-dtheta)
+                let a = invScale * c
+                let b = -invScale * s
+                let cM = invScale * s
+                let dM = invScale * c
+                let txInv = lvl.cx - a * (lvl.cx + dtx) - b * (lvl.cy + dty)
+                let tyInv = lvl.cy - cM * (lvl.cx + dtx) - dM * (lvl.cy + dty)
+
+                warp = (
+                    warp.0 * a + warp.1 * cM,
+                    warp.0 * b + warp.1 * dM,
+                    warp.0 * txInv + warp.1 * tyInv + warp.2,
+                    warp.3 * a + warp.4 * cM,
+                    warp.3 * b + warp.4 * dM,
+                    warp.3 * txInv + warp.4 * tyInv + warp.5
+                )
+
+                if abs(dtx) < 0.02 && abs(dty) < 0.02 && abs(ds) < 1e-4 && abs(dtheta) < 1e-4 {
+                    break
+                }
+            }
+
+            if lvlIdx + 1 < levels.count {
+                let nextLvl = levels[lvlIdx + 1]
+                warp = Self.scaleWarp(
+                    warp,
+                    fromWidth: lvl.width,
+                    fromHeight: lvl.height,
+                    toWidth: nextLvl.width,
+                    toHeight: nextLvl.height
+                )
+            }
+        }
+        return warp
+    }
+
+    private static func scaleWarp(
+        _ m: (Float, Float, Float, Float, Float, Float),
+        fromWidth: Int,
+        fromHeight: Int,
+        toWidth: Int,
+        toHeight: Int
+    ) -> (Float, Float, Float, Float, Float, Float) {
+        let sx = Float(toWidth) / Float(max(fromWidth, 1))
+        let sy = Float(toHeight) / Float(max(fromHeight, 1))
+        return (
+            m.0,
+            m.1 * (sx / sy),
+            m.2 * sx,
+            m.3 * (sy / sx),
+            m.4,
+            m.5 * sy
+        )
+    }
+
+    private static func gaussianBlur1D2D(_ src: [Float], width: Int, height: Int) -> [Float] {
+        guard width >= 3, height >= 3 else { return src }
+        let count = width * height
+        var horiz = [Float](repeating: 0, count: count)
+        var out = [Float](repeating: 0, count: count)
+        for y in 0..<height {
+            let row = y * width
+            horiz[row] = 0.75 * src[row] + 0.25 * src[row + 1]
+            for x in 1..<(width - 1) {
+                horiz[row + x] = 0.25 * src[row + x - 1] + 0.5 * src[row + x] + 0.25 * src[row + x + 1]
+            }
+            horiz[row + width - 1] = 0.25 * src[row + width - 2] + 0.75 * src[row + width - 1]
+        }
+        for y in 0..<height {
+            let ym = max(0, y - 1) * width
+            let y0 = y * width
+            let yp = min(height - 1, y + 1) * width
+            for x in 0..<width {
+                out[y0 + x] = 0.25 * horiz[ym + x] + 0.5 * horiz[y0 + x] + 0.25 * horiz[yp + x]
+            }
+        }
+        return out
+    }
+
+    private static func buildLevel(ref: [Float], width: Int, height: Int, maxIterations: Int) -> Level? {
+        guard width >= 8, height >= 8 else { return nil }
+        let n = width * height
+        let cx = Float(width - 1) * 0.5
+        let cy = Float(height - 1) * 0.5
+        let margin = max(2, min(width, height) / 24)
+
+        var j0 = [Float](repeating: 0, count: n)
+        var j1 = [Float](repeating: 0, count: n)
+        var j2 = [Float](repeating: 0, count: n)
+        var j3 = [Float](repeating: 0, count: n)
+
+        for y in margin..<(height - margin) {
+            let dy = Float(y) - cy
+            let row = y * width
+            let rowM = (y - 1) * width
+            let rowP = (y + 1) * width
+            for x in margin..<(width - margin) {
+                let idx = row + x
+                let gx = 0.5 * (ref[idx + 1] - ref[idx - 1])
+                let gy = 0.5 * (ref[rowP + x] - ref[rowM + x])
+                let dx = Float(x) - cx
+                j0[idx] = gx
+                j1[idx] = gy
+                j2[idx] = gx * dx + gy * dy
+                j3[idx] = -gx * dy + gy * dx
+            }
+        }
+
+        let jacs = [j0, j1, j2, j3]
+        var hMat = [Double](repeating: 0, count: 16)
+        for r in 0..<4 {
+            for c in r..<4 {
+                var dot: Float = 0
+                vDSP_dotpr(jacs[r], 1, jacs[c], 1, &dot, vDSP_Length(n))
+                hMat[r * 4 + c] = Double(dot)
+                hMat[c * 4 + r] = Double(dot)
+            }
+        }
+        // Small ridge on diagonal for numerical stability
+        hMat[0] += 1e-4
+        hMat[5] += 1e-4
+        hMat[10] += 1e-2
+        hMat[15] += 1e-2
+
+        guard let invH = invert4x4(hMat) else { return nil }
+        return Level(
+            width: width,
+            height: height,
+            cx: cx,
+            cy: cy,
+            ref: ref,
+            j0: j0,
+            j1: j1,
+            j2: j2,
+            j3: j3,
+            invH: invH,
+            maxIterations: maxIterations
+        )
+    }
+
+    private static func invert4x4(_ aIn: [Double]) -> [Double]? {
+        var a = aIn
+        var inv = [Double](repeating: 0, count: 16)
+        for i in 0..<4 { inv[i * 4 + i] = 1.0 }
+
+        for col in 0..<4 {
+            var pivotRow = col
+            var maxVal = abs(a[col * 4 + col])
+            for row in (col + 1)..<4 {
+                let v = abs(a[row * 4 + col])
+                if v > maxVal {
+                    maxVal = v
+                    pivotRow = row
+                }
+            }
+            guard maxVal > 1e-12 else { return nil }
+            if pivotRow != col {
+                for k in 0..<4 {
+                    a.swapAt(col * 4 + k, pivotRow * 4 + k)
+                    inv.swapAt(col * 4 + k, pivotRow * 4 + k)
+                }
+            }
+            let piv = a[col * 4 + col]
+            for k in 0..<4 {
+                a[col * 4 + k] /= piv
+                inv[col * 4 + k] /= piv
+            }
+            for row in 0..<4 where row != col {
+                let factor = a[row * 4 + col]
+                if abs(factor) > 0 {
+                    for k in 0..<4 {
+                        a[row * 4 + k] -= factor * a[col * 4 + k]
+                        inv[row * 4 + k] -= factor * inv[col * 4 + k]
+                    }
+                }
+            }
+        }
+        return inv
     }
 }

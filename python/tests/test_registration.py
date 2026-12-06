@@ -166,3 +166,10 @@ def test_real_handheld_bundle_registration_and_diagnostics() -> None:
         overlay_path, gif_path = save_registration_diagnostics(bundle, reg, diag_dir)
         assert overlay_path.is_file() and overlay_path.stat().st_size > 0
         assert gif_path.is_file() and gif_path.stat().st_size > 0
+
+
+def test_registration_config_orients_to_portrait() -> None:
+    cfg = RegistrationConfig(working_width=640, working_height=480)
+    assert cfg.oriented_for(1560, 1170) == cfg
+    portrait = cfg.oriented_for(1170, 1560)
+    assert (portrait.working_width, portrait.working_height) == (480, 640)

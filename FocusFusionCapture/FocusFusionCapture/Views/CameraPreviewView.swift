@@ -21,16 +21,7 @@ struct CameraPreviewView: UIViewRepresentable {
     }
 
     private func updateConnectionOrientation(_ connection: AVCaptureConnection?) {
-        guard let connection else { return }
-        if #available(iOS 17.0, *) {
-            if connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-        } else {
-            if connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
-            }
-        }
+        connection?.applyPortraitOrientation()
     }
 
     final class PreviewContainerView: UIView {

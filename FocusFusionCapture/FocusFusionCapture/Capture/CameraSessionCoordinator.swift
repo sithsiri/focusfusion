@@ -22,6 +22,10 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var lastDepthPreview: DepthPreviewPackage?
     @Published var savedBundles: [SavedSceneBundle] = []
     @Published var logMessages: [String] = []
+    @Published var activeCalibrationSource: CalibrationSource = .none
+    @Published var activeCalibrationLUT: CalibrationLUT?
+    @Published var batchDffProgress: BatchDffProgress?
+    @Published var lastBatchDffSummary: BatchDffSummary?
 
     let session = AVCaptureSession()
 
@@ -31,6 +35,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private let depthOutput = AVCaptureDepthDataOutput()
     private let streamBuffer = StreamSyncState()
     private var cachedMetalDffPipeline: MetalDffPipeline?
+    private var batchDffTask: Task<BatchDffSummary, Never>?
+    private var batchDffCancelRequested = false
+
+    var isBatchDffRunning: Bool {
+        batchDffTask != nil
+    }
 
     private func getOrCreateMetalDffPipeline() -> MetalDffPipeline? {
         if cachedMetalDffPipeline == nil {
@@ -55,6 +65,20 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     override init() {
         super.init()
         refreshSavedBundles()
+        refreshActiveCalibrationStatus()
+    }
+
+    func refreshActiveCalibrationStatus() {
+        let machineId = DeviceHardwareInfo.readMachineIdentifier()
+        let cameraPosition = "back_wide"
+        activeCalibrationSource = CalibrationLUT.activeSource(
+            machineId: machineId,
+            cameraPosition: cameraPosition
+        )
+        activeCalibrationLUT = CalibrationLUT.loadActive(
+            machineId: machineId,
+            cameraPosition: cameraPosition
+        )
     }
 
     func refreshSavedBundles() {
@@ -130,29 +154,378 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
     }
 
-    func computeDepthPreview(for bundle: SavedSceneBundle) async throws -> DepthPreviewPackage {
+    func computeDepthPreview(
+        for bundle: SavedSceneBundle,
+        forceRerun: Bool = false,
+        overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
+    ) async throws -> DepthPreviewPackage {
         let dffURL = bundle.url.appendingPathComponent("dff_depth.bin")
-        var reconstructionResult: DffReconstructionResult?
-        if !FileManager.default.fileExists(atPath: dffURL.path) {
-            guard let lut = CalibrationLUT.loadBundledDefault() else {
-                throw DffPipelineError.invalidCalibrationDomain
+        let needsMetalRun = forceRerun || !FileManager.default.fileExists(atPath: dffURL.path)
+
+        if needsMetalRun {
+            guard !phase.isBusy && !isBatchDffRunning else {
+                throw CaptureError.captureInProgress
             }
             guard let pipeline = getOrCreateMetalDffPipeline() else {
                 throw DffPipelineError.metalUnavailable("Metal pipeline unavailable")
             }
-            reconstructionResult = try await Task.detached(priority: .userInitiated) {
-                try pipeline.processSceneBundle(at: bundle.url, lut: lut)
+
+            let previousPhase = phase
+            phase = .runningDfF
+            defer {
+                phase = hasStarted ? .ready : previousPhase
+            }
+
+            let pkg = try await Task.detached(priority: .userInitiated) {
+                try Self.runSingleSceneDfFAndBuildPreview(
+                    bundleURL: bundle.url,
+                    pipeline: pipeline,
+                    overrideDirectory: overrideDirectory
+                )
             }.value
+
+            self.lastDepthPreview = pkg
+            if forceRerun {
+                if let m = pkg.metrics {
+                    appendLog(
+                        String(
+                            format: "Reran DfF for %@ in %.1f ms | AbsRel=%.3f RMSE=%.3fm",
+                            bundle.id,
+                            pkg.reconstructionLatencyMs ?? 0,
+                            m.absRel,
+                            m.rmseMeters
+                        )
+                    )
+                } else {
+                    appendLog("Reran DfF for \(bundle.id)")
+                }
+            }
+            return pkg
         }
 
-        let pkg = try await Task.detached(priority: .userInitiated) { [reconstructionResult] in
+        let pkg = try await Task.detached(priority: .userInitiated) {
+            try DepthMetricsAndPreview.buildPreviewPackage(bundleURL: bundle.url)
+        }.value
+        self.lastDepthPreview = pkg
+        return pkg
+    }
+
+    func cancelBatchDff() {
+        batchDffCancelRequested = true
+        if let current = batchDffProgress {
+            batchDffProgress = BatchDffProgress(
+                completed: current.completed,
+                total: current.total,
+                currentSceneId: current.currentSceneId,
+                isCancelling: true
+            )
+        }
+    }
+
+    @discardableResult
+    func rerunDffBatch(
+        for bundles: [SavedSceneBundle],
+        overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
+    ) async -> BatchDffSummary {
+        guard !bundles.isEmpty else {
+            let empty = BatchDffSummary(totalRequested: 0, outcomes: [], wasCancelled: false)
+            lastBatchDffSummary = empty
+            return empty
+        }
+        guard !phase.isBusy && batchDffTask == nil else {
+            return BatchDffSummary(totalRequested: bundles.count, outcomes: [], wasCancelled: true)
+        }
+        guard let pipeline = getOrCreateMetalDffPipeline() else {
+            let outcomes = bundles.map {
+                BatchDffBundleOutcome(
+                    sceneId: $0.id,
+                    bundleURL: $0.url,
+                    metrics: nil,
+                    latencyMs: nil,
+                    memorySnapshot: nil,
+                    errorMessage: DffPipelineError.metalUnavailable("Metal pipeline unavailable").localizedDescription
+                )
+            }
+            let summary = BatchDffSummary(totalRequested: bundles.count, outcomes: outcomes, wasCancelled: false)
+            lastBatchDffSummary = summary
+            return summary
+        }
+
+        batchDffCancelRequested = false
+        lastBatchDffSummary = nil
+        let previousPhase = phase
+        let shouldResumeCapture = session.isRunning
+        phase = .runningDfF
+
+        if shouldResumeCapture {
+            await stopCaptureSessionForProcessing()
+        }
+
+        let task = Task<BatchDffSummary, Never> { @MainActor [weak self] in
+            guard let self else {
+                return BatchDffSummary(totalRequested: bundles.count, outcomes: [], wasCancelled: true)
+            }
+            var outcomes: [BatchDffBundleOutcome] = []
+            outcomes.reserveCapacity(bundles.count)
+
+            for (idx, bundle) in bundles.enumerated() {
+                if self.batchDffCancelRequested || Task.isCancelled {
+                    break
+                }
+                self.batchDffProgress = BatchDffProgress(
+                    completed: idx,
+                    total: bundles.count,
+                    currentSceneId: bundle.id,
+                    isCancelling: self.batchDffCancelRequested
+                )
+
+                let shouldRefreshPreview = (bundle.id == self.lastSavedBundle?.id || bundle.id == self.lastDepthPreview?.sceneId)
+
+                let (outcome, refreshedPreview) = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        do {
+                            if shouldRefreshPreview {
+                                let pkg = try Self.runSingleSceneDfFAndBuildPreview(
+                                    bundleURL: bundle.url,
+                                    pipeline: pipeline,
+                                    overrideDirectory: overrideDirectory
+                                )
+                                let outcome = BatchDffBundleOutcome(
+                                    sceneId: bundle.id,
+                                    bundleURL: bundle.url,
+                                    metrics: pkg.metrics,
+                                    latencyMs: pkg.reconstructionLatencyMs,
+                                    memorySnapshot: pkg.memorySnapshot,
+                                    errorMessage: nil
+                                )
+                                return (outcome, pkg as DepthPreviewPackage?)
+                            } else {
+                                let runMeta = try Self.runSingleSceneDfFMetricsOnly(
+                                    bundleURL: bundle.url,
+                                    pipeline: pipeline,
+                                    overrideDirectory: overrideDirectory
+                                )
+                                let outcome = BatchDffBundleOutcome(
+                                    sceneId: bundle.id,
+                                    bundleURL: bundle.url,
+                                    metrics: runMeta.lidarMetrics,
+                                    latencyMs: runMeta.latencyMs,
+                                    memorySnapshot: runMeta.memorySnapshot,
+                                    errorMessage: nil
+                                )
+                                return (outcome, nil as DepthPreviewPackage?)
+                            }
+                        } catch {
+                            let outcome = BatchDffBundleOutcome(
+                                sceneId: bundle.id,
+                                bundleURL: bundle.url,
+                                metrics: nil,
+                                latencyMs: nil,
+                                memorySnapshot: nil,
+                                errorMessage: error.localizedDescription
+                            )
+                            return (outcome, nil as DepthPreviewPackage?)
+                        }
+                    }
+                }.value
+
+                if let refreshedPreview {
+                    self.lastDepthPreview = refreshedPreview
+                }
+                outcomes.append(outcome)
+                self.batchDffProgress = BatchDffProgress(
+                    completed: idx + 1,
+                    total: bundles.count,
+                    currentSceneId: nil,
+                    isCancelling: self.batchDffCancelRequested
+                )
+            }
+
+            let cancelled = self.batchDffCancelRequested || Task.isCancelled
+            let summary = BatchDffSummary(
+                totalRequested: bundles.count,
+                outcomes: outcomes,
+                wasCancelled: cancelled
+            )
+            return summary
+        }
+
+        batchDffTask = task
+        let summary = await task.value
+        batchDffTask = nil
+        batchDffProgress = nil
+        batchDffCancelRequested = false
+        cachedMetalDffPipeline = nil
+        lastBatchDffSummary = summary
+        phase = hasStarted ? .ready : previousPhase
+
+        if shouldResumeCapture {
+            await resumeCaptureSessionIfNeeded()
+        }
+
+        appendLog(
+            "Batch DfF finished: \(summary.succeededCount)/\(summary.totalRequested) succeeded, \(summary.failedCount) failed, \(summary.cancelledCount) cancelled."
+        )
+        return summary
+    }
+
+    private nonisolated static func validateActiveLUT(
+        forBundleAt bundleURL: URL,
+        cameraPosition: String = "back_wide",
+        overrideDirectory: URL
+    ) throws -> (metadata: SceneBundleMetadata, lut: CalibrationLUT, source: CalibrationSource) {
+        let metaURL = bundleURL.appendingPathComponent("metadata.json")
+        let metaData = try Data(contentsOf: metaURL)
+        let metadata = try JSONDecoder().decode(SceneBundleMetadata.self, from: metaData)
+        guard let activeLUT = CalibrationLUT.loadActive(
+            machineId: metadata.device.machineId,
+            cameraPosition: cameraPosition,
+            overrideDirectory: overrideDirectory
+        ) else {
+            throw CaptureError.focusCalibrationUnavailable(
+                "No compatible calibration LUT for \(metadata.device.machineId) \(cameraPosition)."
+            )
+        }
+        let source = CalibrationLUT.activeSource(
+            machineId: metadata.device.machineId,
+            cameraPosition: cameraPosition,
+            overrideDirectory: overrideDirectory
+        )
+        return (metadata, activeLUT, source)
+    }
+
+    private nonisolated static func runSingleSceneDfFAndBuildPreview(
+        bundleURL: URL,
+        pipeline: MetalDffPipeline,
+        overrideDirectory: URL
+    ) throws -> DepthPreviewPackage {
+        let (_, activeLUT, calSource) = try validateActiveLUT(
+            forBundleAt: bundleURL,
+            overrideDirectory: overrideDirectory
+        )
+        let dffResult = try pipeline.processSceneBundle(
+            at: bundleURL,
+            lut: activeLUT,
+            overrideDirectory: overrideDirectory
+        )
+        let previewBase = try DepthMetricsAndPreview.buildPreviewPackage(
+            bundleURL: bundleURL,
+            reconstructionResult: dffResult
+        )
+        let runMeta = DffRunMetadata.make(
+            result: dffResult,
+            lut: activeLUT,
+            calibrationSource: calSource,
+            metrics: previewBase.metrics
+        )
+        try DffRunMetadataStore.save(runMeta, to: bundleURL)
+        return DepthPreviewPackage(
+            sceneId: previewBase.sceneId,
+            rgbImage: previewBase.rgbImage,
+            dffColorImage: previewBase.dffColorImage,
+            lidarColorImage: previewBase.lidarColorImage,
+            minMeters: previewBase.minMeters,
+            maxMeters: previewBase.maxMeters,
+            metrics: previewBase.metrics,
+            reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
+            memorySnapshot: previewBase.memorySnapshot,
+            dffRunMetadata: runMeta
+        )
+    }
+
+    private nonisolated static func runSingleSceneDfFMetricsOnly(
+        bundleURL: URL,
+        pipeline: MetalDffPipeline,
+        overrideDirectory: URL
+    ) throws -> DffRunMetadata {
+        let (meta, activeLUT, calSource) = try validateActiveLUT(
+            forBundleAt: bundleURL,
+            overrideDirectory: overrideDirectory
+        )
+        let dffResult = try pipeline.processSceneBundle(
+            at: bundleURL,
+            lut: activeLUT,
+            overrideDirectory: overrideDirectory
+        )
+
+        let metrics: DepthComparisonMetrics?
+        let lidarDepthURL = bundleURL.appendingPathComponent(meta.lidar.depthFile)
+        let lidarConfURL = bundleURL.appendingPathComponent(meta.lidar.confidenceFile)
+        if FileManager.default.fileExists(atPath: lidarDepthURL.path),
+           FileManager.default.fileExists(atPath: lidarConfURL.path) {
+            let dffDepth = try DffDepthBinary.read(
+                from: dffResult.dffDepthURL,
+                width: meta.intrinsics.rgb.width,
+                height: meta.intrinsics.rgb.height
+            )
+            let lidarDepth = try DffDepthBinary.read(
+                from: lidarDepthURL,
+                width: meta.lidar.width,
+                height: meta.lidar.height
+            )
+            let lidarConf = [UInt8](try Data(contentsOf: lidarConfURL))
+            metrics = DepthMetricsAndPreview.evaluate(
+                sceneId: meta.sceneId,
+                dffDepth: dffDepth,
+                rgbIntrinsics: meta.intrinsics.rgb,
+                lidarDepth: lidarDepth,
+                lidarConfidence: lidarConf,
+                lidarIntrinsics: meta.intrinsics.lidar
+            )
+        } else {
+            metrics = nil
+        }
+
+        let runMeta = DffRunMetadata.make(
+            result: dffResult,
+            lut: activeLUT,
+            calibrationSource: calSource,
+            metrics: metrics
+        )
+        try DffRunMetadataStore.save(runMeta, to: bundleURL)
+        return runMeta
+    }
+
+    private func stopCaptureSessionForProcessing() async {
+        let captureSession = self.session
+        let queue = self.captureQueue
+        let buffer = self.streamBuffer
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                if captureSession.isRunning {
+                    captureSession.stopRunning()
+                }
+                buffer.setRetainLatestRGB(false)
+                buffer.resetBuffers()
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Evaluates a candidate `CalibrationLUT` on a saved bundle into a temporary binary without overwriting
+    /// `Documents/calibration_lut.json` or the bundle's stored `dff_depth.bin`.
+    func previewDepth(for bundle: SavedSceneBundle, usingCandidateLUT lut: CalibrationLUT) async throws -> DepthPreviewPackage {
+        guard let pipeline = getOrCreateMetalDffPipeline() else {
+            throw DffPipelineError.metalUnavailable("Metal pipeline unavailable")
+        }
+        let tempDepthURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("candidate_preview_\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempDepthURL) }
+
+        let reconstructionResult = try await Task.detached(priority: .userInitiated) {
+            try pipeline.processSceneBundle(
+                at: bundle.url,
+                lut: lut,
+                destinationURL: tempDepthURL
+            )
+        }.value
+
+        return try await Task.detached(priority: .userInitiated) {
             try DepthMetricsAndPreview.buildPreviewPackage(
                 bundleURL: bundle.url,
                 reconstructionResult: reconstructionResult
             )
         }.value
-        self.lastDepthPreview = pkg
-        return pkg
     }
 
     nonisolated static func calibrationCameraPosition(for deviceType: AVCaptureDevice.DeviceType) -> String {
@@ -165,13 +538,71 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
     }
 
+    private struct SweepBundleCaptureResult {
+        let saved: SavedSceneBundle
+        let refWidth: Int
+        let refHeight: Int
+        let dffWorkWidth: Int
+        let dffWorkHeight: Int
+        let refLuma: [Float]
+        var sweepLumas: [[Float]]
+        var sweepLumasU8: [[UInt8]]
+        let sweepFocusSize: (width: Int, height: Int)?
+        var sweepActualLens: [Float]
+    }
+
+    /// Captures a uniform `[0.0, 1.0]` lens-position focal sweep paired with LiDAR + reference RGB
+    /// and saves a `Scene Bundle v1` without requiring an existing `CalibrationLUT`.
+    func captureCalibrationBundle(
+        frameCount: Int = DiopterSchedule.defaultFrameCount
+    ) async throws -> SavedSceneBundle {
+        guard !phase.isBusy else {
+            throw CaptureError.captureInProgress
+        }
+        let resolvedCount = min(max(frameCount, DiopterSchedule.minFrameCount), DiopterSchedule.maxFrameCount)
+        let machineId = DeviceHardwareInfo.readMachineIdentifier()
+        let nominalLUT = CalibrationLUT.loadActive(machineId: machineId, cameraPosition: "back_wide")
+        let schedule = try DiopterSchedule.buildCalibrationSweep(
+            frameCount: resolvedCount,
+            uMin: 0.0,
+            uMax: 1.0,
+            nominalCalibration: nominalLUT
+        )
+        let diopterRange: [Double]
+        if let first = schedule.first, let last = schedule.last, first.targetDiopter > 0, last.targetDiopter > 0 {
+            diopterRange = [first.targetDiopter, last.targetDiopter]
+        } else {
+            diopterRange = [DiopterSchedule.defaultNearDiopter, DiopterSchedule.defaultFarDiopter]
+        }
+
+        let selectedMode = captureMode
+        do {
+            let result = try await performSweepAndSaveBundle(
+                schedule: schedule,
+                activeLUT: nil,
+                diopterRange: diopterRange,
+                retainLumaForDfF: false
+            )
+            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
+            phase = .ready
+            return result.saved
+        } catch {
+            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
+            phase = .failed(error.localizedDescription)
+            throw error
+        }
+    }
+
     private func executeCapturePipeline() async {
+        let currentFrameCount = min(max(frameCount, DiopterSchedule.minFrameCount), DiopterSchedule.maxFrameCount)
+        let currentNearDiopter = nearDiopter
+        let currentFarDiopter = farDiopter
+        let selectedMode = captureMode
+
         guard let lidarDevice else {
             phase = .failed(CaptureError.missingLidarDepthCamera.localizedDescription)
             return
         }
-
-        let selectedMode = captureMode
         let sweepDevice: AVCaptureDevice
         if selectedMode == .singleSession {
             sweepDevice = lidarDevice
@@ -183,28 +614,15 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             sweepDevice = wideDevice
         }
 
-        let currentFrameCount = min(max(frameCount, DiopterSchedule.minFrameCount), DiopterSchedule.maxFrameCount)
-        let currentNearDiopter = nearDiopter
-        let currentFarDiopter = farDiopter
-
-        var stagingSession: SceneBundleWriter.StagingSession?
-        var lidarSnapshot: CapturedLidarSnapshot?
-        var aeWbConstant = true
-        var capturedCount = 0
-        var sweepLumas: [[Float]] = []
-        var sweepActualLens: [Float] = []
-        sweepLumas.reserveCapacity(currentFrameCount)
-        sweepActualLens.reserveCapacity(currentFrameCount)
-
         do {
-            guard let activeLUT = CalibrationLUT.loadBundledDefault() else {
-                throw CaptureError.focusCalibrationUnavailable("calibration_lut.json is missing or invalid.")
-            }
             let cameraPosition = Self.calibrationCameraPosition(for: sweepDevice.deviceType)
             let machineId = DeviceHardwareInfo.readMachineIdentifier()
-            guard activeLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) else {
+            guard let activeLUT = CalibrationLUT.loadActive(
+                machineId: machineId,
+                cameraPosition: cameraPosition
+            ) else {
                 throw CaptureError.focusCalibrationUnavailable(
-                    "No calibration for \(machineId) \(cameraPosition); expected \(activeLUT.machineId) \(activeLUT.cameraPosition)."
+                    "No compatible calibration for \(machineId) \(cameraPosition)."
                 )
             }
             let schedule = try DiopterSchedule.build(
@@ -213,8 +631,6 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 farDiopter: currentFarDiopter,
                 calibration: activeLUT
             )
-            let workW = activeLUT.workingWidth
-            let workH = activeLUT.workingHeight
             if let first = schedule.first, let last = schedule.last,
                first.targetDiopter != currentNearDiopter || last.targetDiopter != currentFarDiopter {
                 appendLog(
@@ -226,6 +642,186 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 )
             }
 
+            let diopterRange = [
+                schedule.first?.targetDiopter ?? currentNearDiopter,
+                schedule.last?.targetDiopter ?? currentFarDiopter
+            ]
+
+            var sweepResult = try await performSweepAndSaveBundle(
+                schedule: schedule,
+                activeLUT: activeLUT,
+                diopterRange: diopterRange,
+                retainLumaForDfF: true
+            )
+
+            // 4b. Run On-Device Classical DfF in Metal/Accelerate, export dff_depth.bin, and immediately drop stack buffers.
+            if let pipeline = getOrCreateMetalDffPipeline() {
+                phase = .runningDfF
+                let saved = sweepResult.saved
+                let refLuma = sweepResult.refLuma
+                let dffWorkW = sweepResult.dffWorkWidth
+                let dffWorkH = sweepResult.dffWorkHeight
+                let refWidth = sweepResult.refWidth
+                let refHeight = sweepResult.refHeight
+                var capturedLumas = sweepResult.sweepLumas
+                var capturedLumasU8 = sweepResult.sweepLumasU8
+                let capturedFocusSize = sweepResult.sweepFocusSize
+                let capturedLens = sweepResult.sweepActualLens
+                sweepResult.sweepLumas.removeAll(keepingCapacity: false)
+                sweepResult.sweepLumasU8.removeAll(keepingCapacity: false)
+                sweepResult.sweepActualLens.removeAll(keepingCapacity: false)
+
+                do {
+                    let dffURL = saved.url.appendingPathComponent("dff_depth.bin")
+                    let dffResult: DffReconstructionResult
+                    if !capturedLumasU8.isEmpty,
+                       let focusSize = capturedFocusSize,
+                       focusSize.width >= dffWorkW,
+                       focusSize.height >= dffWorkH {
+                        let u8Stack = capturedLumasU8
+                        capturedLumasU8.removeAll(keepingCapacity: false)
+                        dffResult = try await Task.detached(priority: .userInitiated) {
+                            try pipeline.reconstructFromHighResU8Frames(
+                                sceneId: saved.id,
+                                referenceLuma: refLuma,
+                                frameLumasU8: u8Stack,
+                                focusWidth: focusSize.width,
+                                focusHeight: focusSize.height,
+                                lensPositions: capturedLens,
+                                workingWidth: dffWorkW,
+                                workingHeight: dffWorkH,
+                                outputWidth: refWidth,
+                                outputHeight: refHeight,
+                                lut: activeLUT,
+                                destinationURL: dffURL
+                            )
+                        }.value
+                    } else {
+                        let fStack = capturedLumas
+                        capturedLumas.removeAll(keepingCapacity: false)
+                        dffResult = try await Task.detached(priority: .userInitiated) {
+                            try pipeline.reconstructFromLumaFrames(
+                                sceneId: saved.id,
+                                referenceLuma: refLuma,
+                                frameLumas: fStack,
+                                lensPositions: capturedLens,
+                                workingWidth: dffWorkW,
+                                workingHeight: dffWorkH,
+                                outputWidth: refWidth,
+                                outputHeight: refHeight,
+                                lut: activeLUT,
+                                destinationURL: dffURL
+                            )
+                        }.value
+                    }
+
+                    let calSource = CalibrationLUT.activeSource(
+                        machineId: machineId,
+                        cameraPosition: cameraPosition
+                    )
+                    let previewBase = try await Task.detached(priority: .userInitiated) {
+                        try DepthMetricsAndPreview.buildPreviewPackage(
+                            bundleURL: saved.url,
+                            reconstructionResult: dffResult
+                        )
+                    }.value
+                    let runMeta = DffRunMetadata.make(
+                        result: dffResult,
+                        lut: activeLUT,
+                        calibrationSource: calSource,
+                        metrics: previewBase.metrics
+                    )
+                    try? DffRunMetadataStore.save(runMeta, to: saved.url)
+                    let previewPkg = DepthPreviewPackage(
+                        sceneId: previewBase.sceneId,
+                        rgbImage: previewBase.rgbImage,
+                        dffColorImage: previewBase.dffColorImage,
+                        lidarColorImage: previewBase.lidarColorImage,
+                        minMeters: previewBase.minMeters,
+                        maxMeters: previewBase.maxMeters,
+                        metrics: previewBase.metrics,
+                        reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
+                        memorySnapshot: previewBase.memorySnapshot,
+                        dffRunMetadata: runMeta
+                    )
+
+                    lastDepthPreview = previewPkg
+                    if let m = previewPkg.metrics {
+                        appendLog(
+                            String(
+                                format: "DfF done in %.1f ms | AbsRel=%.3f RMSE=%.3fm | RAM pre=%.1f peak=%.1f post=%.1f MB",
+                                dffResult.latencyMs,
+                                m.absRel,
+                                m.rmseMeters,
+                                dffResult.memorySnapshot.preMB,
+                                dffResult.memorySnapshot.peakMB,
+                                dffResult.memorySnapshot.postMB
+                            )
+                        )
+                    } else {
+                        appendLog(String(format: "DfF done in %.1f ms", dffResult.latencyMs))
+                    }
+                } catch {
+                    capturedLumas.removeAll(keepingCapacity: false)
+                    capturedLumasU8.removeAll(keepingCapacity: false)
+                    appendLog("DfF reconstruction failed: \(error.localizedDescription)")
+                }
+            } else {
+                sweepResult.sweepLumas.removeAll(keepingCapacity: false)
+                sweepResult.sweepLumasU8.removeAll(keepingCapacity: false)
+                sweepResult.sweepActualLens.removeAll(keepingCapacity: false)
+                appendLog("Skipped DfF: Metal device unavailable")
+            }
+
+            // 5. Restore preview state for next capture.
+            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
+            phase = .ready
+        } catch {
+            appendLog("Capture failed: \(error.localizedDescription)")
+            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func performSweepAndSaveBundle(
+        schedule: [DiopterStep],
+        activeLUT: CalibrationLUT?,
+        diopterRange: [Double],
+        retainLumaForDfF: Bool
+    ) async throws -> SweepBundleCaptureResult {
+        guard let lidarDevice else {
+            throw CaptureError.missingLidarDepthCamera
+        }
+
+        let selectedMode = captureMode
+        let sweepDevice: AVCaptureDevice
+        if selectedMode == .singleSession {
+            sweepDevice = lidarDevice
+        } else {
+            guard let wideDevice else {
+                throw CaptureError.missingBackWideCamera
+            }
+            sweepDevice = wideDevice
+        }
+
+        var stagingSession: SceneBundleWriter.StagingSession?
+        var lidarSnapshot: CapturedLidarSnapshot?
+        var aeWbConstant = true
+        var capturedCount = 0
+        var sweepLumas: [[Float]] = []
+        var sweepLumasU8: [[UInt8]] = []
+        var sweepFocusSize: (width: Int, height: Int)?
+        var sweepActualLens: [Float] = []
+        if retainLumaForDfF {
+            sweepLumas.reserveCapacity(schedule.count)
+            sweepLumasU8.reserveCapacity(schedule.count)
+        }
+        sweepActualLens.reserveCapacity(schedule.count)
+
+        do {
+            var workW = activeLUT?.workingWidth ?? 640
+            var workH = activeLUT?.workingHeight ?? 480
+
             let staging = try SceneBundleWriter.StagingSession()
             stagingSession = staging
 
@@ -234,6 +830,9 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 try await configureSessionOnQueue(mode: .lidarWithDepth)
             } else if selectedMode == .sequentialHandoff && activeDevice?.uniqueID != sweepDevice.uniqueID {
                 try await configureSessionOnQueue(mode: .wideOnly)
+            }
+            if !session.isRunning {
+                try await startSessionRunningOnQueue()
             }
 
             // 1. Wait briefly for AE/AWB settle and lock before sweep.
@@ -255,7 +854,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 )
             )
 
-            // 2. Diopter-spaced focal sweep.
+            // 2. Focal sweep.
             streamBuffer.setRetainLatestRGB(false)
             let preSweepStats = streamBuffer.stats()
             appendLog("Pre-sweep stream: rgbCount=\(preSweepStats.rgbCount) lastRgbNs=\(preSweepStats.lastRgbNs) depthCount=\(preSweepStats.depthCount) lastDepthNs=\(preSweepStats.lastDepthNs) syncClockNs=\(currentSessionClockNs()) hostClockNs=\(currentHostClockNs())")
@@ -264,13 +863,20 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 phase = .sweeping(currentFrame: step.frameIndex + 1, totalFrames: schedule.count)
 
                 try await setFocusLocked(device: sweepDevice, lensPosition: step.lensPosition)
-                let actualLens = await waitForLensSettle(device: sweepDevice, target: step.lensPosition, timeoutNs: 220_000_000)
+                let actualLens = await waitForLensSettle(device: sweepDevice, target: step.lensPosition, timeoutNs: 160_000_000)
 
                 // Small optical flush margin so the captured frame was exposed after lens settle.
-                try await Task.sleep(nanoseconds: 35_000_000)
+                try await Task.sleep(nanoseconds: 15_000_000)
                 let minTimestampNs = currentSessionClockNs()
 
                 let rgbSample = try await waitForNextRGBFrame(afterTimestampNs: minTimestampNs, timeoutSeconds: 1.5)
+                let frameW = CVPixelBufferGetWidth(rgbSample.pixelBuffer)
+                let frameH = CVPixelBufferGetHeight(rgbSample.pixelBuffer)
+                if let activeLUT {
+                    let orientedWork = activeLUT.orientedWorkingResolution(forWidth: frameW, height: frameH)
+                    workW = orientedWork.width
+                    workH = orientedWork.height
+                }
 
                 let frameExpDuration = CMTimeGetSeconds(sweepDevice.exposureDuration)
                 let frameISO = Double(sweepDevice.iso)
@@ -304,18 +910,58 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                     intrinsics: rgbSample.intrinsics
                 )
 
-                // Encode PNG and downsample working luma immediately so CVPixelBuffer returns to AVFoundation's pool right away.
-                let frameLuma = try await Task.detached(priority: .userInitiated) {
-                    try autoreleasepool {
-                        try staging.appendFrame(frame)
-                        return try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
-                            frame.pixelBuffer,
-                            targetWidth: workW,
-                            targetHeight: workH
-                        )
+                if retainLumaForDfF {
+                    // Encode PNG and downsample luma immediately so CVPixelBuffer returns to AVFoundation's pool right away.
+                    let useHighResFocus = (frameW >= workW * 2 && frameH >= workH * 2) && sweepLumas.isEmpty
+                    if useHighResFocus,
+                       (sweepFocusSize.map { $0.width == workW * 2 && $0.height == workH * 2 } ?? true) {
+                        let focusW = workW * 2
+                        let focusH = workH * 2
+                        sweepFocusSize = (focusW, focusH)
+                        let frameLumaU8 = try await Task.detached(priority: .userInitiated) {
+                            try autoreleasepool {
+                                try staging.appendFrame(frame)
+                                return try FocalStackRegistration.downsampleBGRAPixelBufferToLumaU8(
+                                    frame.pixelBuffer,
+                                    targetWidth: focusW,
+                                    targetHeight: focusH
+                                )
+                            }
+                        }.value
+                        sweepLumasU8.append(frameLumaU8)
+                    } else {
+                        if !sweepLumasU8.isEmpty, let prevFocus = sweepFocusSize {
+                            sweepLumas = sweepLumasU8.map {
+                                FocalStackRegistration.downsampleU8ToPlanarF(
+                                    $0,
+                                    srcWidth: prevFocus.width,
+                                    srcHeight: prevFocus.height,
+                                    dstWidth: workW,
+                                    dstHeight: workH
+                                )
+                            }
+                            sweepLumasU8.removeAll(keepingCapacity: false)
+                            sweepFocusSize = nil
+                        }
+                        let frameLuma = try await Task.detached(priority: .userInitiated) {
+                            try autoreleasepool {
+                                try staging.appendFrame(frame)
+                                return try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
+                                    frame.pixelBuffer,
+                                    targetWidth: workW,
+                                    targetHeight: workH
+                                )
+                            }
+                        }.value
+                        sweepLumas.append(frameLuma)
                     }
-                }.value
-                sweepLumas.append(frameLuma)
+                } else {
+                    try await Task.detached(priority: .userInitiated) {
+                        try autoreleasepool {
+                            try staging.appendFrame(frame)
+                        }
+                    }.value
+                }
                 sweepActualLens.append(actualLens)
                 capturedCount += 1
             }
@@ -348,7 +994,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             } else {
                 phase = .capturingLidar
                 try await unlockFocusToContinuousAutoFocus(device: lidarDevice)
-                try await Task.sleep(nanoseconds: 200_000_000)
+                try await Task.sleep(nanoseconds: 120_000_000)
                 let minDepthTs = currentSessionClockNs()
                 let snapshot = try await capturePairedLidarAndReference(afterTimestampNs: minDepthTs)
                 lidarSnapshot = snapshot
@@ -369,22 +1015,27 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 notes: "Probe metadata unavailable"
             )
             let deviceMeta = DeviceHardwareInfo.current()
-            let diopterRange = [
-                schedule.first?.targetDiopter ?? currentNearDiopter,
-                schedule.last?.targetDiopter ?? currentFarDiopter
-            ]
 
             lidarSnapshot = nil
             let refWidth = CVPixelBufferGetWidth(resolvedLidar.referencePixelBuffer)
             let refHeight = CVPixelBufferGetHeight(resolvedLidar.referencePixelBuffer)
+            let refWork = activeLUT?.orientedWorkingResolution(forWidth: refWidth, height: refHeight)
+                ?? (refHeight > refWidth ? (width: 480, height: 640) : (width: 640, height: 480))
+            let dffWorkW = refWork.width
+            let dffWorkH = refWork.height
 
             let (saved, refLuma) = try await Task.detached(priority: .userInitiated) {
                 try autoreleasepool {
-                    let refLuma = try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
-                        resolvedLidar.referencePixelBuffer,
-                        targetWidth: workW,
-                        targetHeight: workH
-                    )
+                    let refLuma: [Float]
+                    if retainLumaForDfF {
+                        refLuma = try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
+                            resolvedLidar.referencePixelBuffer,
+                            targetWidth: dffWorkW,
+                            targetHeight: dffWorkH
+                        )
+                    } else {
+                        refLuma = []
+                    }
                     let saved = try staging.finalize(
                         device: deviceMeta,
                         probe: probeMeta,
@@ -404,75 +1055,28 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             refreshSavedBundles()
             appendLog("Exported \(saved.id) (\(saved.frameCount ?? 0) frames)")
 
-            // 4b. Run On-Device Classical DfF in Metal/Accelerate, export dff_depth.bin, and immediately drop stack buffers.
-            if let pipeline = getOrCreateMetalDffPipeline() {
-                phase = .runningDfF
-                let capturedLumas = sweepLumas
-                let capturedLens = sweepActualLens
-                sweepLumas.removeAll(keepingCapacity: false)
-                sweepActualLens.removeAll(keepingCapacity: false)
-
-                do {
-                    let (dffResult, previewPkg) = try await Task.detached(priority: .userInitiated) {
-                        let dffURL = saved.url.appendingPathComponent("dff_depth.bin")
-                        let res = try pipeline.reconstructFromLumaFrames(
-                            sceneId: saved.id,
-                            referenceLuma: refLuma,
-                            frameLumas: capturedLumas,
-                            lensPositions: capturedLens,
-                            workingWidth: workW,
-                            workingHeight: workH,
-                            outputWidth: refWidth,
-                            outputHeight: refHeight,
-                            lut: activeLUT,
-                            destinationURL: dffURL
-                        )
-                        let pkg = try DepthMetricsAndPreview.buildPreviewPackage(
-                            bundleURL: saved.url,
-                            reconstructionResult: res
-                        )
-                        return (res, pkg)
-                    }.value
-
-                    lastDepthPreview = previewPkg
-                    if let m = previewPkg.metrics {
-                        appendLog(
-                            String(
-                                format: "DfF done in %.1f ms | AbsRel=%.3f RMSE=%.3fm | RAM pre=%.1f peak=%.1f post=%.1f MB",
-                                dffResult.latencyMs,
-                                m.absRel,
-                                m.rmseMeters,
-                                dffResult.memorySnapshot.preMB,
-                                dffResult.memorySnapshot.peakMB,
-                                dffResult.memorySnapshot.postMB
-                            )
-                        )
-                    } else {
-                        appendLog(String(format: "DfF done in %.1f ms", dffResult.latencyMs))
-                    }
-                } catch {
-                    appendLog("DfF reconstruction failed: \(error.localizedDescription)")
-                }
-            } else {
-                sweepLumas.removeAll(keepingCapacity: false)
-                sweepActualLens.removeAll(keepingCapacity: false)
-                appendLog("Skipped DfF: Metal device unavailable")
-            }
-
-            // 5. Restore preview state for next capture.
-            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
-            phase = .ready
+            return SweepBundleCaptureResult(
+                saved: saved,
+                refWidth: refWidth,
+                refHeight: refHeight,
+                dffWorkWidth: dffWorkW,
+                dffWorkHeight: dffWorkH,
+                refLuma: refLuma,
+                sweepLumas: sweepLumas,
+                sweepLumasU8: sweepLumasU8,
+                sweepFocusSize: sweepFocusSize,
+                sweepActualLens: sweepActualLens
+            )
         } catch {
             sweepLumas.removeAll(keepingCapacity: false)
+            sweepLumasU8.removeAll(keepingCapacity: false)
             sweepActualLens.removeAll(keepingCapacity: false)
             streamBuffer.setRetainLatestRGB(false)
             let errStats = streamBuffer.stats()
             appendLog("Post-error stream: rgbCount=\(errStats.rgbCount) lastRgbNs=\(errStats.lastRgbNs) depthCount=\(errStats.depthCount) lastDepthNs=\(errStats.lastDepthNs) dropped=\(streamBuffer.getDroppedCount()) dropReason=\(streamBuffer.getLastDropReason() ?? "none") running=\(session.isRunning) interrupted=\(session.isInterrupted) syncClockNs=\(currentSessionClockNs())")
             stagingSession?.cleanupIfNotFinalized()
             lidarSnapshot = nil
-            appendLog("Capture failed: \(error.localizedDescription)")
-            await restoreReadyPreviewState(mode: selectedMode, wideDevice: wideDevice, lidarDevice: lidarDevice)
-            phase = .failed(error.localizedDescription)
+            throw error
         }
     }
 
@@ -547,6 +1151,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                     }
 
                     if let videoConn = videoOutput.connection(with: .video) {
+                        videoConn.applyPortraitOrientation()
                         if videoConn.isCameraIntrinsicMatrixDeliverySupported {
                             videoConn.isCameraIntrinsicMatrixDeliveryEnabled = true
                         }
@@ -570,6 +1175,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                         }
                         if let depthConn = depthOutput.connection(with: .depthData) {
                             depthConn.isEnabled = true
+                            depthConn.applyPortraitOrientation()
                         }
                     }
 
@@ -808,10 +1414,10 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let start = DispatchTime.now().uptimeNanoseconds
         while DispatchTime.now().uptimeNanoseconds - start < timeoutNs {
             let actual = device.lensPosition
-            if abs(actual - target) < 0.02 {
+            if abs(actual - target) < 0.006 {
                 return actual
             }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return device.lensPosition
     }
@@ -885,7 +1491,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
     private func capturePairedLidarAndReference(afterTimestampNs: Int64) async throws -> CapturedLidarSnapshot {
         let depthSample = try await waitForNextDepthFrame(afterTimestampNs: afterTimestampNs, timeoutSeconds: 2.5)
-        let converted = try DepthBufferConverter.convert(depthSample.depthData)
+        var converted = try DepthBufferConverter.convert(depthSample.depthData)
 
         let matchedRGB: BufferedRGBSample
         if let nearest = streamBuffer.nearestRGBSample(to: depthSample.timestampNs) {
@@ -894,10 +1500,31 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             matchedRGB = try await waitForNextRGBFrame(afterTimestampNs: afterTimestampNs, timeoutSeconds: 1.5)
         }
 
-        let lidarIntrinsics = depthSample.depthData.cameraCalibrationData?.intrinsicMatrix
-        let lidarRefDims: [Int]
+        let rgbW = CVPixelBufferGetWidth(matchedRGB.pixelBuffer)
+        let rgbH = CVPixelBufferGetHeight(matchedRGB.pixelBuffer)
+        let rgbIsPortrait = rgbH > rgbW
+        let depthIsPortrait = converted.height > converted.width
+        if rgbIsPortrait && !depthIsPortrait {
+            converted = DepthBufferConverter.rotate90Clockwise(converted)
+        }
+
+        var lidarIntrinsics = depthSample.depthData.cameraCalibrationData?.intrinsicMatrix
+        var lidarRefDims: [Int]
         if let refSize = depthSample.depthData.cameraCalibrationData?.intrinsicMatrixReferenceDimensions {
-            lidarRefDims = [Int(refSize.width.rounded()), Int(refSize.height.rounded())]
+            let refW = Int(refSize.width.rounded())
+            let refH = Int(refSize.height.rounded())
+            if converted.height > converted.width && refW > refH {
+                if let matrix = lidarIntrinsics {
+                    lidarIntrinsics = DepthBufferConverter.rotateIntrinsics90Clockwise(
+                        matrix,
+                        referenceWidth: refW,
+                        referenceHeight: refH
+                    )
+                }
+                lidarRefDims = [refH, refW]
+            } else {
+                lidarRefDims = [refW, refH]
+            }
         } else {
             lidarRefDims = []
         }
@@ -959,24 +1586,15 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
 extension CameraSessionCoordinator: CaptureBufferReleasing {
     var areCaptureAndDffBuffersReleased: Bool {
-        !session.isRunning && cachedMetalDffPipeline == nil && lastDepthPreview == nil && streamBuffer.isBufferEmpty
+        !session.isRunning && cachedMetalDffPipeline == nil && lastDepthPreview == nil && streamBuffer.isBufferEmpty && !isBatchDffRunning
     }
 
     func releaseResourcesForVLM() async {
-        let captureSession = self.session
-        let queue = self.captureQueue
-        let buffer = self.streamBuffer
-
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async {
-                if captureSession.isRunning {
-                    captureSession.stopRunning()
-                }
-                buffer.setRetainLatestRGB(false)
-                buffer.resetBuffers()
-                continuation.resume()
-            }
+        if let activeBatch = batchDffTask {
+            cancelBatchDff()
+            _ = await activeBatch.value
         }
+        await stopCaptureSessionForProcessing()
 
         cachedMetalDffPipeline = nil
         lastDepthPreview = nil
@@ -1213,5 +1831,22 @@ private final class StreamSyncState: @unchecked Sendable {
         }
         lock.unlock()
         timedOut?.resume(throwing: CaptureError.frameCaptureTimedOut("AVDepthData timeout"))
+    }
+}
+
+extension AVCaptureConnection {
+    /// Configures the connection for upright portrait capture/preview relative to the landscape sensor.
+    @discardableResult
+    func applyPortraitOrientation() -> Bool {
+        if #available(iOS 17.0, *) {
+            if isVideoRotationAngleSupported(90) {
+                videoRotationAngle = 90
+                return true
+            }
+        } else if isVideoOrientationSupported {
+            videoOrientation = .portrait
+            return true
+        }
+        return false
     }
 }

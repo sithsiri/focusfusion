@@ -165,3 +165,59 @@ def test_real_bundle_cost_volume_smoothness() -> None:
     assert np.isfinite(res.lens_position_map).all()
     assert np.isfinite(res.confidence_map).all()
     assert float(np.median(res.confidence_map)) > 0.3
+
+
+
+def test_cost_volume_config_defaults_and_two_pass_refinement() -> None:
+    cfg = CostVolumeConfig()
+    assert cfg.guided_radius == 16
+    assert cfg.guided_eps == pytest.approx(2e-4)
+    assert cfg.noise_floor == pytest.approx(4e-3)
+    assert cfg.refinement_radius == 40
+
+    # Large flat low-texture center band bordered by textured planes at distinct depths
+    n_slices, height, width = 15, 96, 160
+    yy, xx = np.mgrid[0:height, 0:width]
+    rng = np.random.default_rng(11)
+    tex_left = (0.30 + 0.25 * np.sin(xx * 0.45) * np.cos(yy * 0.45)).astype(np.float32)
+    tex_right = (0.70 + 0.25 * np.sin(xx * 0.50 + 0.8) * np.cos(yy * 0.40)).astype(np.float32)
+    flat = np.full((height, width), 0.5, dtype=np.float32)
+    flat_mask = (xx >= 48) & (xx < 112)
+    ref_luma = np.clip(np.where(xx < 48, tex_left, np.where(flat_mask, flat, tex_right)), 0.0, 1.0)
+    lens_positions = np.linspace(0.2, 0.9, n_slices, dtype=np.float64)
+    aligned = np.empty((n_slices, height, width), dtype=np.float32)
+    for k in range(n_slices):
+        bl = cv2.GaussianBlur(tex_left, (0, 0), sigmaX=0.1 + 1.4 * abs(k - 3.5))
+        br = cv2.GaussianBlur(tex_right, (0, 0), sigmaX=0.1 + 1.4 * abs(k - 10.5))
+        noise = rng.normal(0.0, 1e-5, (height, width)).astype(np.float32)
+        aligned[k] = np.clip(np.where(xx < 48, bl, np.where(flat_mask, flat + noise, br)), 0.0, 1.0)
+
+    stack = RegisteredStack(
+        reference_rgb=np.repeat((ref_luma * 255.0).astype(np.uint8)[..., None], 3, axis=2),
+        reference_luma=ref_luma.astype(np.float32),
+        aligned_luma=aligned,
+        lens_positions=lens_positions,
+        working_width=width,
+        working_height=height,
+        frame_results=(),
+        breathing_model=(0.0, 1.0),
+    )
+
+    res_single = build_focus_cost_volume(stack, CostVolumeConfig(refinement_radius=12))
+    res_two_pass = build_focus_cost_volume(stack, CostVolumeConfig(refinement_radius=40))
+    assert np.isfinite(res_single.lens_position_map).all()
+    assert np.isfinite(res_two_pass.lens_position_map).all()
+    assert float(np.median(res_two_pass.lens_position_map[15:-15, 118:150])) - float(
+        np.median(res_two_pass.lens_position_map[15:-15, 10:42])
+    ) > 0.25
+
+
+def test_build_focus_cost_volume_accepts_precomputed_raw_volume() -> None:
+    stack = _make_synthetic_two_plane_stack(left_peak=3.3, right_peak=6.7)
+    cfg = CostVolumeConfig(guided_radius=8, refinement_radius=12)
+    res_auto = build_focus_cost_volume(stack, cfg)
+    res_pre = build_focus_cost_volume(stack, cfg, raw_volume=res_auto.raw_volume.copy())
+    assert np.allclose(res_auto.lens_position_map, res_pre.lens_position_map)
+    assert np.allclose(res_auto.confidence_map, res_pre.confidence_map)
+    with pytest.raises(ValueError, match="raw_volume shape"):
+        build_focus_cost_volume(stack, cfg, raw_volume=np.zeros((2, 10, 10), dtype=np.float32))

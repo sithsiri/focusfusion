@@ -13,6 +13,22 @@ struct WarpParams {
     float m12;
 };
 
+struct HighResFocusParams {
+    uint workWidth;
+    uint workHeight;
+    uint focusWidth;
+    uint focusHeight;
+    uint sliceIndex;
+    uint focusOperator; // 0 = modified_laplacian, 1 = tenengrad
+    int laplacianStep;
+    float m00;
+    float m01;
+    float m02;
+    float m10;
+    float m11;
+    float m12;
+};
+
 struct FocusParams {
     uint width;
     uint height;
@@ -90,8 +106,55 @@ inline int reflect101(int idx, int len) {
     return x;
 }
 
+inline float cubicWeight(float t, thread float4& w) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    w.x = -0.5f * t + t2 - 0.5f * t3;
+    w.y = 1.0f - 2.5f * t2 + 1.5f * t3;
+    w.z = 0.5f * t + 2.0f * t2 - 1.5f * t3;
+    w.w = -0.5f * t2 + 0.5f * t3;
+    return 0.0f;
+}
+
+inline float sampleCatmullRomSlice(
+    texture2d_array<float, access::read> tex,
+    float sx,
+    float sy,
+    uint sliceIndex,
+    int width,
+    int height
+) {
+    float cx = clamp(sx, 0.0f, float(width - 1));
+    float cy = clamp(sy, 0.0f, float(height - 1));
+    int ix = int(floor(cx));
+    int iy = int(floor(cy));
+    float fx = cx - float(ix);
+    float fy = cy - float(iy);
+
+    float4 wx, wy;
+    cubicWeight(fx, wx);
+    cubicWeight(fy, wy);
+
+    int x0 = clamp(ix - 1, 0, width - 1);
+    int x1 = clamp(ix,     0, width - 1);
+    int x2 = clamp(ix + 1, 0, width - 1);
+    int x3 = clamp(ix + 2, 0, width - 1);
+
+    float rows[4];
+    for (int j = 0; j < 4; ++j) {
+        uint yIdx = uint(clamp(iy - 1 + j, 0, height - 1));
+        float p0 = tex.read(uint2(x0, yIdx), sliceIndex).r;
+        float p1 = tex.read(uint2(x1, yIdx), sliceIndex).r;
+        float p2 = tex.read(uint2(x2, yIdx), sliceIndex).r;
+        float p3 = tex.read(uint2(x3, yIdx), sliceIndex).r;
+        rows[j] = wx.x * p0 + wx.y * p1 + wx.z * p2 + wx.w * p3;
+    }
+    float val = wy.x * rows[0] + wy.y * rows[1] + wy.z * rows[2] + wy.w * rows[3];
+    return clamp(val, 0.0f, 1.0f);
+}
+
 kernel void warpLumaToSlice(
-    texture2d_array<float, access::sample> srcLuma [[texture(0)]],
+    texture2d_array<float, access::read> srcLuma [[texture(0)]],
     texture2d_array<half, access::write> dstStack [[texture(1)]],
     constant WarpParams& params [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
@@ -99,13 +162,79 @@ kernel void warpLumaToSlice(
     if (gid.x >= params.width || gid.y >= params.height) {
         return;
     }
-    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
     float fx = float(gid.x);
     float fy = float(gid.y);
-    float sx = params.m00 * fx + params.m01 * fy + params.m02 + 0.5f;
-    float sy = params.m10 * fx + params.m11 * fy + params.m12 + 0.5f;
-    float luma = srcLuma.sample(s, float2(sx, sy), params.sliceIndex).r;
+    float sx = params.m00 * fx + params.m01 * fy + params.m02;
+    float sy = params.m10 * fx + params.m11 * fy + params.m12;
+    float luma = sampleCatmullRomSlice(srcLuma, sx, sy, params.sliceIndex, int(params.width), int(params.height));
     dstStack.write(half4(half(luma), 0.0h, 0.0h, 1.0h), gid, params.sliceIndex);
+}
+
+inline float evalWarpedFocusSample(
+    texture2d_array<float, access::read> srcU8,
+    float fx,
+    float fy,
+    constant HighResFocusParams& params
+) {
+    int fw = int(params.focusWidth);
+    int fh = int(params.focusHeight);
+    float cx = clamp(fx, 0.0f, float(fw - 1));
+    float cy = clamp(fy, 0.0f, float(fh - 1));
+    float sx = params.m00 * cx + params.m01 * cy + params.m02;
+    float sy = params.m10 * cx + params.m11 * cy + params.m12;
+    return sampleCatmullRomSlice(srcU8, sx, sy, params.sliceIndex, fw, fh);
+}
+
+kernel void warpAndComputeFocusHighRes(
+    texture2d_array<float, access::read> srcU8 [[texture(0)]],
+    texture2d_array<float, access::write> rawVolume [[texture(1)]],
+    constant HighResFocusParams& params [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= params.workWidth || gid.y >= params.workHeight) {
+        return;
+    }
+
+    float scaleX = float(params.focusWidth) / float(max(params.workWidth, 1u));
+    float scaleY = float(params.focusHeight) / float(max(params.workHeight, 1u));
+    int ratioX = max(1, int(round(scaleX)));
+    int ratioY = max(1, int(round(scaleY)));
+    float baseX = float(gid.x) * scaleX;
+    float baseY = float(gid.y) * scaleY;
+
+    float scoreSum = 0.0f;
+    int s = max(1, params.laplacianStep);
+    for (int oy = 0; oy < ratioY; ++oy) {
+        float fy = baseY + float(oy);
+        for (int ox = 0; ox < ratioX; ++ox) {
+            float fx = baseX + float(ox);
+            float score = 0.0f;
+            if (params.focusOperator == 0) {
+                float c = evalWarpedFocusSample(srcU8, fx, fy, params);
+                float l = evalWarpedFocusSample(srcU8, fx - float(s), fy, params);
+                float r = evalWarpedFocusSample(srcU8, fx + float(s), fy, params);
+                float u = evalWarpedFocusSample(srcU8, fx, fy - float(s), params);
+                float d = evalWarpedFocusSample(srcU8, fx, fy + float(s), params);
+                score = fabs(2.0f * c - l - r) + fabs(2.0f * c - u - d);
+            } else {
+                float tl = evalWarpedFocusSample(srcU8, fx - 1.0f, fy - 1.0f, params);
+                float tc = evalWarpedFocusSample(srcU8, fx,        fy - 1.0f, params);
+                float tr = evalWarpedFocusSample(srcU8, fx + 1.0f, fy - 1.0f, params);
+                float ml = evalWarpedFocusSample(srcU8, fx - 1.0f, fy,        params);
+                float mr = evalWarpedFocusSample(srcU8, fx + 1.0f, fy,        params);
+                float bl = evalWarpedFocusSample(srcU8, fx - 1.0f, fy + 1.0f, params);
+                float bc = evalWarpedFocusSample(srcU8, fx,        fy + 1.0f, params);
+                float br = evalWarpedFocusSample(srcU8, fx + 1.0f, fy + 1.0f, params);
+                float gx = 0.25f * ((tr + 2.0f * mr + br) - (tl + 2.0f * ml + bl));
+                float gy = 0.25f * ((bl + 2.0f * bc + br) - (tl + 2.0f * tc + tr));
+                score = gx * gx + gy * gy;
+            }
+            scoreSum += score;
+        }
+    }
+
+    float avgScore = scoreSum / float(ratioX * ratioY);
+    rawVolume.write(float4(avgScore, 0.0f, 0.0f, 1.0f), gid, params.sliceIndex);
 }
 
 kernel void computeFocusSlice(
@@ -318,6 +447,7 @@ kernel void wtaQuadraticPeak(
     texture2d_array<float, access::read> filteredVolume [[texture(0)]],
     texture2d<float, access::write> lensPositionMap [[texture(1)]],
     texture2d<float, access::write> confidenceMap [[texture(2)]],
+    texture2d<uint, access::write> boundaryMap [[texture(3)]],
     constant WtaParams& params [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
@@ -376,6 +506,7 @@ kernel void wtaQuadraticPeak(
 
     lensPositionMap.write(float4(u, 0.0f, 0.0f, 1.0f), gid);
     confidenceMap.write(float4(conf, 0.0f, 0.0f, 1.0f), gid);
+    boundaryMap.write(uint4(isBoundary ? 1u : 0u, 0u, 0u, 1u), gid);
 }
 
 kernel void packWeightedLens(
@@ -391,6 +522,25 @@ kernel void packWeightedLens(
     float u = lensMap.read(gid).r;
     float confidence = clamp(confMap.read(gid).r, 0.0f, 1.0f);
     float w = max(confidence * confidence * confidence, params.minWeight);
+    outWU.write(float4(w * u, w, 0.0f, 1.0f), gid);
+}
+
+kernel void packWeightedLensWithFloor(
+    texture2d<float, access::read> lensMap [[texture(0)]],
+    texture2d<float, access::read> confMap [[texture(1)]],
+    texture2d<float, access::read> floorWeightMap [[texture(2)]],
+    texture2d<float, access::write> outWU [[texture(3)]],
+    constant RefinePackParams& params [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= params.width || gid.y >= params.height) {
+        return;
+    }
+    float u = lensMap.read(gid).r;
+    float confidence = clamp(confMap.read(gid).r, 0.0f, 1.0f);
+    float wBase = confidence * confidence * confidence;
+    float wFloor = clamp(floorWeightMap.read(gid).r, params.minWeight, 1.0f);
+    float w = max(wBase, wFloor);
     outWU.write(float4(w * u, w, 0.0f, 1.0f), gid);
 }
 
@@ -416,6 +566,7 @@ kernel void unpackRefinedLens(
     texture2d<float, access::read> ab0 [[texture(1)]],
     texture2d<float, access::read> ab1 [[texture(2)]],
     texture2d<float, access::write> outLens [[texture(3)]],
+    texture2d<float, access::write> outDen [[texture(4)]],
     constant RefinePackParams& params [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
@@ -429,6 +580,7 @@ kernel void unpackRefinedLens(
     float den = max(f1.x * g + f1.y, 1e-5f);
     float u = clamp(num / den, params.uMin, params.uMax);
     outLens.write(float4(u, 0.0f, 0.0f, 1.0f), gid);
+    outDen.write(float4(den, 0.0f, 0.0f, 1.0f), gid);
 }
 
 kernel void evaluateLutWorking(

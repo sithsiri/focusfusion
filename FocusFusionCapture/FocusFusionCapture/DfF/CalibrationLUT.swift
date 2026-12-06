@@ -1,5 +1,56 @@
 import Foundation
 
+enum CalibrationSource: String, Sendable, Equatable {
+    case userOverride = "user_override"
+    case bundledDefault = "bundled_default"
+    case none = "none"
+
+    var displayLabel: String {
+        switch self {
+        case .userOverride:
+            return "User Calibrated"
+        case .bundledDefault:
+            return "Bundled Default"
+        case .none:
+            return "None"
+        }
+    }
+}
+
+struct CalibrationLUTFingerprint: Codable, Sendable, Equatable {
+    let modelType: String
+    let focusOperator: String
+    let filterMode: String
+    let workingResolution: [Int]
+    let coefficients: CalibrationLUT.Coefficients
+    let createdAtIso8601: String?
+
+    enum CodingKeys: String, CodingKey {
+        case modelType = "model_type"
+        case focusOperator = "focus_operator"
+        case filterMode = "filter_mode"
+        case workingResolution = "working_resolution"
+        case coefficients
+        case createdAtIso8601 = "created_at_iso8601"
+    }
+
+    var compactSummary: String {
+        let res = workingResolution.count >= 2
+            ? "\(workingResolution[0])x\(workingResolution[1])"
+            : "unknown"
+        let coeff = String(
+            format: "a=%.3f b=%.3f c=%.3f",
+            coefficients.a,
+            coefficients.b,
+            coefficients.c
+        )
+        if let createdAtIso8601, !createdAtIso8601.isEmpty {
+            return "\(modelType) | \(focusOperator)/\(filterMode) | \(res) | \(coeff) | \(createdAtIso8601)"
+        }
+        return "\(modelType) | \(focusOperator)/\(filterMode) | \(res) | \(coeff)"
+    }
+}
+
 struct CalibrationLUT: Codable, Sendable, Equatable {
     struct Coefficients: Codable, Sendable, Equatable {
         let a: Double
@@ -30,6 +81,120 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         let intercept: Double
     }
 
+    struct ModelFitSummary: Codable, Sendable, Equatable {
+        let a: Double?
+        let b: Double?
+        let c: Double?
+        let r2Diopter: Double?
+        let rmseDiopter: Double?
+        let rmseMeters: Double?
+        let absRel: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case a
+            case b
+            case c
+            case r2Diopter = "r2_diopter"
+            case rmseDiopter = "rmse_diopter"
+            case rmseMeters = "rmse_meters"
+            case absRel = "abs_rel"
+        }
+    }
+
+    struct FitDiagnostics: Codable, Sendable, Equatable {
+        let method: String?
+        let sampleCountRaw: Int?
+        let sampleCountBalanced: Int?
+        let sampleCountFiltered: Int?
+        let scenesUsed: [String]?
+        let r2Diopter: Double?
+        let rmseDiopter: Double?
+        let rmseMeters: Double?
+        let absRel: Double?
+        let quadraticMonotonicFullDomain: Bool?
+        let isMonotonic: Bool?
+        let uCoverageMin: Double?
+        let uCoverageMax: Double?
+        let diopterCoverageMin: Double?
+        let diopterCoverageMax: Double?
+        let nearCount: Int?
+        let midCount: Int?
+        let farCount: Int?
+        let huberAffine: ModelFitSummary?
+        let ransacAffine: ModelFitSummary?
+        let quadraticComparison: ModelFitSummary?
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case sampleCountRaw = "sample_count_raw"
+            case sampleCountBalanced = "sample_count_balanced"
+            case sampleCountFiltered = "sample_count_filtered"
+            case scenesUsed = "scenes_used"
+            case r2Diopter = "r2_diopter"
+            case rmseDiopter = "rmse_diopter"
+            case rmseMeters = "rmse_meters"
+            case absRel = "abs_rel"
+            case quadraticMonotonicFullDomain = "quadratic_monotonic_full_domain"
+            case isMonotonic = "is_monotonic"
+            case uCoverageMin = "u_coverage_min"
+            case uCoverageMax = "u_coverage_max"
+            case diopterCoverageMin = "diopter_coverage_min"
+            case diopterCoverageMax = "diopter_coverage_max"
+            case nearCount = "near_count"
+            case midCount = "mid_count"
+            case farCount = "far_count"
+            case huberAffine = "huber_affine"
+            case ransacAffine = "ransac_affine"
+            case quadraticComparison = "quadratic_comparison"
+        }
+
+        init(
+            method: String? = nil,
+            sampleCountRaw: Int? = nil,
+            sampleCountBalanced: Int? = nil,
+            sampleCountFiltered: Int? = nil,
+            scenesUsed: [String]? = nil,
+            r2Diopter: Double? = nil,
+            rmseDiopter: Double? = nil,
+            rmseMeters: Double? = nil,
+            absRel: Double? = nil,
+            quadraticMonotonicFullDomain: Bool? = nil,
+            isMonotonic: Bool? = nil,
+            uCoverageMin: Double? = nil,
+            uCoverageMax: Double? = nil,
+            diopterCoverageMin: Double? = nil,
+            diopterCoverageMax: Double? = nil,
+            nearCount: Int? = nil,
+            midCount: Int? = nil,
+            farCount: Int? = nil,
+            huberAffine: ModelFitSummary? = nil,
+            ransacAffine: ModelFitSummary? = nil,
+            quadraticComparison: ModelFitSummary? = nil
+        ) {
+            self.method = method
+            self.sampleCountRaw = sampleCountRaw
+            self.sampleCountBalanced = sampleCountBalanced
+            self.sampleCountFiltered = sampleCountFiltered
+            self.scenesUsed = scenesUsed
+            self.r2Diopter = r2Diopter
+            self.rmseDiopter = rmseDiopter
+            self.rmseMeters = rmseMeters
+            self.absRel = absRel
+            self.quadraticMonotonicFullDomain = quadraticMonotonicFullDomain
+            self.isMonotonic = isMonotonic
+            self.uCoverageMin = uCoverageMin
+            self.uCoverageMax = uCoverageMax
+            self.diopterCoverageMin = diopterCoverageMin
+            self.diopterCoverageMax = diopterCoverageMax
+            self.nearCount = nearCount
+            self.midCount = midCount
+            self.farCount = farCount
+            self.huberAffine = huberAffine
+            self.ransacAffine = ransacAffine
+            self.quadraticComparison = quadraticComparison
+        }
+    }
+
     let schemaVersion: String
     let deviceModel: String
     let machineId: String
@@ -41,6 +206,38 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
     let coefficients: Coefficients
     let domain: Domain
     let breathingPrior: BreathingPrior
+    let fitDiagnostics: FitDiagnostics?
+    let createdAtIso8601: String?
+
+    init(
+        schemaVersion: String,
+        deviceModel: String,
+        machineId: String,
+        cameraPosition: String,
+        focusOperator: String,
+        filterMode: String,
+        workingResolution: [Int],
+        modelType: String,
+        coefficients: Coefficients,
+        domain: Domain,
+        breathingPrior: BreathingPrior,
+        fitDiagnostics: FitDiagnostics? = nil,
+        createdAtIso8601: String? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.deviceModel = deviceModel
+        self.machineId = machineId
+        self.cameraPosition = cameraPosition
+        self.focusOperator = focusOperator
+        self.filterMode = filterMode
+        self.workingResolution = workingResolution
+        self.modelType = modelType
+        self.coefficients = coefficients
+        self.domain = domain
+        self.breathingPrior = breathingPrior
+        self.fitDiagnostics = fitDiagnostics
+        self.createdAtIso8601 = createdAtIso8601
+    }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -54,6 +251,8 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         case coefficients
         case domain
         case breathingPrior = "breathing_prior"
+        case fitDiagnostics = "fit_diagnostics"
+        case createdAtIso8601 = "created_at_iso8601"
     }
 
     var workingWidth: Int {
@@ -62,6 +261,33 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
 
     var workingHeight: Int {
         workingResolution.count >= 2 ? workingResolution[1] : 480
+    }
+
+    var fingerprint: CalibrationLUTFingerprint {
+        CalibrationLUTFingerprint(
+            modelType: modelType,
+            focusOperator: focusOperator,
+            filterMode: filterMode,
+            workingResolution: workingResolution,
+            coefficients: coefficients,
+            createdAtIso8601: createdAtIso8601
+        )
+    }
+
+    var compactSummary: String {
+        fingerprint.compactSummary
+    }
+
+    /// Returns the working resolution oriented to match the aspect orientation (portrait vs. landscape) of `width x height`.
+    func orientedWorkingResolution(forWidth width: Int, height: Int) -> (width: Int, height: Int) {
+        let baseW = workingWidth
+        let baseH = workingHeight
+        guard width > 0, height > 0, baseW > 0, baseH > 0 else {
+            return (baseW, baseH)
+        }
+        let inputIsPortrait = height > width
+        let baseIsPortrait = baseH > baseW
+        return (inputIsPortrait != baseIsPortrait) ? (baseH, baseW) : (baseW, baseH)
     }
 
     /// Evaluates the clamped reciprocal-distance (`1/d`) calibration curve in Float32,
@@ -178,5 +404,86 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
             return nil
         }
         return try? load(from: url)
+    }
+
+    static let activeFileName = "calibration_lut.json"
+
+    static func userOverrideURL(in directory: URL = SceneBundleWriter.documentsDirectory()) -> URL {
+        directory.appendingPathComponent(activeFileName, isDirectory: false)
+    }
+
+    static func loadUserOverride(in directory: URL = SceneBundleWriter.documentsDirectory()) -> CalibrationLUT? {
+        let url = userOverrideURL(in: directory)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return try? load(from: url)
+    }
+
+    static func loadActive(overrideDirectory: URL = SceneBundleWriter.documentsDirectory()) -> CalibrationLUT? {
+        loadUserOverride(in: overrideDirectory) ?? loadBundledDefault()
+    }
+
+    static func loadActive(
+        machineId: String,
+        cameraPosition: String = "back_wide",
+        overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
+    ) -> CalibrationLUT? {
+        if let userLUT = loadUserOverride(in: overrideDirectory),
+           userLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
+            return userLUT
+        }
+        if let bundled = loadBundledDefault(),
+           bundled.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
+            return bundled
+        }
+        return nil
+    }
+
+    static func activeSource(
+        machineId: String,
+        cameraPosition: String = "back_wide",
+        overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
+    ) -> CalibrationSource {
+        if let userLUT = loadUserOverride(in: overrideDirectory),
+           userLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
+            return .userOverride
+        }
+        if let bundled = loadBundledDefault(),
+           bundled.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
+            return .bundledDefault
+        }
+        return .none
+    }
+
+    func exportData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    @discardableResult
+    static func saveActive(
+        _ lut: CalibrationLUT,
+        to directory: URL = SceneBundleWriter.documentsDirectory()
+    ) throws -> URL {
+        guard lut.schemaVersion == "1.0" else {
+            throw DffPipelineError.unsupportedCalibrationSchema(lut.schemaVersion)
+        }
+        guard lut.calibratedDiopterRange != nil else {
+            throw DffPipelineError.invalidCalibrationDomain
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let dest = userOverrideURL(in: directory)
+        let data = try lut.exportData()
+        try data.write(to: dest, options: .atomic)
+        return dest
+    }
+
+    static func resetActive(in directory: URL = SceneBundleWriter.documentsDirectory()) throws {
+        let url = userOverrideURL(in: directory)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }

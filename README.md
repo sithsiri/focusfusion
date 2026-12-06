@@ -2,175 +2,158 @@
 
 # FocusFusion
 
-**FocusFusion** is a mobile machine learning and computational photography project investigating whether software **Depth from Focus (DfF)** on a smartphone can bridge the gap between RGB-only inputs and hardware LiDAR for **3D Spatial Visual Question Answering (VQA)** and **3D reconstruction**—comparing cloud foundation models against quantized on-device Vision-Language Models (VLMs) running on an **iPhone 13 Pro**.
+FocusFusion is an iPhone computational-photography and spatial-reasoning research project. It captures focal stacks and LiDAR depth, reconstructs metric depth from focus (DfF), and compares how RGB and depth cues affect spatial visual question answering (VQA). The repository contains an iOS capture and evaluation app plus offline Python tools for depth/3D and VQA benchmarks.
 
-> **Project Status:** Architecture and incremental specifications are complete under `openspec/changes/`. Implementation proceeds milestone-by-milestone from hardware spike to full benchmark evaluation.
+The project is just an experimental research prototype. Device performance, model availability, and benchmark results depend on the iPhone, calibration, and model setup.
 
----
+## What is implemented
 
-## Research Motivation & Gaps Addressed
+- **iOS capture:** AVFoundation focal sweeps, camera capability probing, paired RGB/LiDAR capture, exposure and white-balance locking, and export of self-contained Scene Bundle v1 directories.
+- **On-device classical DfF:** Swift, Metal, and Accelerate frame registration, focus-volume construction and filtering, sub-frame focus estimation, metric calibration, and depth comparison against LiDAR.
+- **Focus calibration:** In-app guided calibration capture and fitting, candidate preview, activation/export/reset of the active calibration, and calibrated focal-sweep scheduling.
+- **Saved-scene workflows:** Browse and share captures, rerun DfF for one or multiple scenes, inspect depth metrics, annotate Set-of-Mark (SoM) points, and rerun VQA on saved bundles.
+- **On-device VLM:** MLX-Swift runners for 4-bit FastVLM and SmolVLM2 variants, with RGB-only, visual depth-colormap, and compact metric-depth prompt formats. Runs log inference, memory, and thermal telemetry.
+- **Python DfF tools:** Calibration, standalone inference, and LiDAR comparison using an independent Python implementation.
+- **Track B depth/3D evaluation:** Multi-scene adapters for classical and optional neural DfF and monocular depth models; depth metrics, point-cloud outputs, reports, and plots.
+- **Track A spatial VQA evaluation:** LiDAR-grounded question generation and audit, seven input ablations, cloud and optional local VLM runners, on-device-run ingestion, scoring, Pareto reports, and correlation with Track B depth error.
 
-Most spatial-reasoning benchmarks rely on desktop RGB-D datasets or single-image monocular depth estimators evaluated with large server-side VLMs. FocusFusion targets two under-explored mobile-computing questions on real handheld captures:
+The benchmark code supports these experiments; it does not imply that every model backend has been installed, every adapter has been run, or a full benchmark has been completed.
 
-1. **How should depth be fed to tiny quantized on-device VLMs?**
-   - Passing a **visual depth colormap** alongside RGB forces a frozen 0.5B–1.5B VLM to decode arbitrary color gradients and roughly doubles visual token memory and latency.
-   - Translating depth into **compact metric spatial prompts** (e.g., `[1]: 0.84m, [2]: 1.42m` anchored to visual markers) costs only a few text tokens and directly supplies metric scale.
-   - FocusFusion explicitly ablates **`Visual Colormap`** vs. **`Compact Metric Prompting`** across Cloud Large VLMs and 4-bit On-Device VLMs.
+## iOS app
 
-2. **Where does calibrated handheld DfF stand against Monocular Depth Foundation Models and LiDAR?**
-   - **Depth from Focus (DfF)** requires no LiDAR sensor (generalizing to non-Pro phones) and recovers true **metric scale** once `lensPosition` is calibrated, at the cost of focal-sweep capture time and sensitivity to hand shake or low texture.
-   - **Monocular Depth Foundation Models** (e.g., *Depth Anything V2*, *Apple Depth Pro*) run on a single RGB frame with zero stack-motion artifacts, though relative models lack metric scale without alignment.
-   - **LiDAR** provides the hardware ground-truth reference on iPhone 13 Pro.
+Open `FocusFusionCapture/FocusFusionCapture.xcodeproj` in Xcode and run the **FocusFusionCapture** scheme on an iPhone. The project targets iOS 17 and iPhone. A LiDAR-equipped iPhone is required for paired LiDAR capture and the in-app LiDAR calibration/comparison workflows; use a device that supports the desired MLX model for on-device VLM runs.
 
----
+The main app workflows include:
 
-## System Architecture
+1. Capture and save a focal sweep with RGB reference and LiDAR data.
+2. Compute or rerun DfF, then inspect depth previews and error metrics.
+3. Calibrate focus from guided new captures or saved scenes; preview and activate a compatible LUT.
+4. Place numbered SoM markers, sample depth, run VQA conditions/models, and compare logged runs.
 
-FocusFusion is split into an **on-device iOS pipeline** (capturing data, computing classical DfF, and running real quantized VLMs with hardware telemetry) and an **offline Python benchmark harness** (evaluating Track B depth/3D reconstruction and Track A VQA across all modalities and model tiers):
+App-created bundles and calibration files are stored on-device. Use the app's share/export actions to move bundles to the Mac for offline evaluation.
 
-```text
-+------------------------------------------------------------------------+
-| PART 1: iOS APP (iPhone 13 Pro - Swift / AVFoundation / Metal / MLX)   |
-+------------------------------------------------------------------------+
-|  1. Multimodal Capture (diopter-spaced focal sweep, locked AE/AWB)     |
-|       +--> Focal Stack [10-15 RGB frames] + lens_position + intrinsics |
-|       +--> LiDAR Depth [Float32 m] + Confidence [UInt8 0/1/2]          |
-|  2. On-Device Classical DfF (Metal / Accelerate)                       |
-|       +--> Frame alignment (hand tremor + focus breathing)             |
-|       +--> Cost-volume filtering + quadratic peak + 1/d LiDAR LUT      |
-|       +--> Free all focal-stack & cost-volume buffers!                 |
-|  3. Set-of-Mark VQA & On-Device 4-bit VLM (FastVLM / SmolVLM2)         |
-|       +--> Interactive [1], [2] overlays + RGB / Colormap / Metric     |
-|       +--> Log TTFT, tok/s, latency, peak RAM, thermalState            |
-|  4. Export Self-Contained Scene Bundle v1 (Files / AirDrop)            |
-+------------------------------------------------------------------------+
-                                    |
-                                    v
-+------------------------------------------------------------------------+
-| PART 2: PYTHON BENCHMARK HARNESS (Offline Evaluation & Reporting)      |
-+------------------------------------------------------------------------+
-|  Track B: Depth & 3D Recon            Track A: Spatial VQA Matrix      |
-|  * On-Device Classical DfF            * Cloud Large VLMs vs On-Device  |
-|  * Offline Neural DfF (DFV, etc.)     * RGB vs DfF vs Mono-FM vs LiDAR |
-|  * Monocular FMs (Depth Anything V2,  * Visual Colormap vs Metric      |
-|    Apple Depth Pro)                     Spatial Prompting              |
-|  * Eval vs LiDAR: AbsRel, RMSE,       * Eval: Accuracy by question     |
-|    delta1, 3D Chamfer / F-score         type, Pareto curves, and       |
-|  * Exports mono_fm_depth.bin            Track B RMSE correlation       |
-+------------------------------------------------------------------------+
-```
+## Python setup
 
----
-
-## Target Hardware & Mobile Constraints
-
-Everything in the mobile pipeline is designed around the physical constraints of the **iPhone 13 Pro**:
-
-| Constraint / Feature | Spec / Design Implication |
-| :--- | :--- |
-| **SoC & Memory** | A15 Bionic with **6 GB LPDDR4X RAM** (~3.0–3.5 GB practical iOS foreground Jetsam ceiling). |
-| **Staged Memory Lifecycle** | Camera sessions and focal-stack `CVPixelBuffer`/Metal allocations are **completely released** after DfF finishes and before loading 4-bit VLM weights; models are unloaded and GPU caches purged between runs. |
-| **On-Device VLM Budget** | Targets **4-bit 0.5B–1.5B** models (primary: Apple `FastVLM-0.5B` / `FastVLM-1.5B` via `mlx-swift` or CoreML; fallback: `SmolVLM2`) to leave safe RAM margin for iOS. |
-| **LiDAR + Manual Focus** | `AVCaptureDevice.DeviceType.builtInLiDARDepthCamera` is probed on startup for concurrent `setFocusModeLocked(lensPosition:)` + `AVCaptureDepthDataOutput` support (`single_session`), with an automatic `sequential_handoff` fallback (`builtInWideAngleCamera` sweep -> `builtInLiDARDepthCamera` snapshot). |
-| **Diopter-Spaced Sweep** | Focus steps (`10–15` frames) are sampled **uniformly in diopters (`1/d`)** rather than raw `0.0–1.0` `lensPosition`, preventing wasted resolution in macro distances while covering typical indoor `0.25m–5.0m` scenes. |
-
----
-
-## Key Design Choices
-
-### 1. Classical DfF On-Device + Neural DfF Offline
-- **On-device (`02-classical-dff-calibration`)**: Classical DfF (frame registration for tremor & focus-breathing scale, Modified Laplacian / Tenengrad focus cost volume, edge-aware guided/bilateral slice filtering, 3-point quadratic sub-frame peak interpolation, and a LiDAR-fitted `1/d` reciprocal calibration curve in `calibration_lut.json`) runs in Metal/Accelerate under a `< 250–500 ms` latency budget with zero extra neural weights competing for RAM.
-- **Offline (`04-depth-3d-benchmark`)**: Learned/Neural DfF (e.g., pretrained DFV / FocusMamba / AiF-DepthNet) runs in Python over exported focal stacks so the final report compares both classical and neural DfF against Monocular Depth FMs without risking iOS OOM crashes.
-
-### 2. Set-of-Mark (`[1]`, `[2]`, `[3]`) Spatial Grounding
-- Rather than running an extra object detector on-device or suffering ambiguous natural-language references (e.g., *"the mug"*), scenes use numbered **Set-of-Mark overlays** (`[1]`, `[2]`, `[3]`).
-- This lets ground-truth depths be computed deterministically from high-confidence LiDAR pixels at each marker patch, enables clean `metric_prompt` injection (`[1]: 0.84m, [2]: 1.42m`), and works cleanly with small 0.5B–1.5B VLMs.
-
-### 3. Dual-Track Evaluation Matrix
-- **Track B (Depth & 3D Reconstruction)**:
-  - Evaluates On-Device Classical DfF, Offline Neural DfF, Relative Mono-FMs (*Depth Anything V2* under median-scaled and affine alignment), and Metric Mono-FMs (*Apple Depth Pro* using `cameraIntrinsicMatrix`).
-  - Metrics: `AbsRel`, `SqRel`, `RMSE`, `RMSE_log`, `delta < 1.25 / 1.25^2 / 1.25^3`, stratified by LiDAR confidence (`>= 1`, `== 2`), range (`<0.5m` vs. `0.5–3.0m`), and failure modes (low-texture, handheld motion), plus 3D point-cloud Chamfer Distance, F-score, and `.ply` exports.
-- **Track A (Spatial VQA — 7 Input Ablations x Model Tiers)**:
-  - **7 Input Conditions**: `rgb_only`, plus `{dff, mono_fm, lidar}` x `{visual_colormap, metric_prompt}`.
-  - **4 Question Templates**: `relative_ordinal`, `metric_distance`, `depth_gap`, `multi_object_ordering`.
-  - **Metrics**: Exact-match accuracy, MAE, RMSE, `±10%`, `±0.2m`, JSON/regex parse-failure rates, accuracy vs. latency/RAM/token Pareto frontiers, and **Pearson/Spearman correlation between Track B depth error and Track A VQA accuracy**.
-  - Measured on-device iPhone 13 Pro runs (`device_measured`) are kept strictly separate from any offline quantized baselines (`offline_quantized`) and cloud API runs (`cloud_api`).
-
----
-
-## Scene Bundle v1 Data Contract
-
-Each capture produces a self-contained directory (`scene_<YYYYMMDD_HHMMSS>_<id>/`) shared across the iOS app and Python evaluation scripts:
-
-```text
-scene_<YYYYMMDD_HHMMSS>_<id>/
-├── metadata.json          # schema_version "1.0", capture_mode, intrinsics, AE/AWB, sweep frames, LiDAR meta
-├── rgb_reference.png      # Reference RGB frame aligned to depth grid / LiDAR snapshot
-├── lidar_depth.bin        # Little-endian Float32 depth in meters (H_d x W_d)
-├── lidar_confidence.bin   # UInt8 confidence levels {0, 1, 2} (H_d x W_d)
-├── rgb_frames/
-│   ├── frame_00.png       # Diopter-spaced focal stack frames (10-15 PNGs)
-│   └── ...
-├── dff_depth.bin          # [Added in 02] On-device Classical DfF Float32 meters
-├── calibration_lut.json   # [Added in 02] Fitted 1/d lensPosition -> meters curve
-├── som_markers.json       # [Added in 03] Set-of-Mark coordinates, patch radius, sampled depths
-├── ondevice_vlm_runs.json # [Added in 03] On-device VLM responses + TTFT, tok/s, RAM, thermal telemetry
-└── mono_fm_depth.bin      # [Added in 04] Standardized Metric Mono-FM Float32 meters for Track A
-```
-
----
-
-## Incremental Roadmap (OpenSpec Changes)
-
-Implementation is structured into **five sequential milestones** so hardware, optical, and memory risks are validated early before scaling dataset collection and benchmarks:
-
-| Milestone | OpenSpec Change | What It Builds & Tests | Validation Gate |
-| :--- | :--- | :--- | :--- |
-| **1. Hardware Spike** | [`01-capture-hardware-spike`](openspec/changes/01-capture-hardware-spike/proposal.md) | Minimal iOS AVFoundation capture app + Scene Bundle v1 export + Python bundle sanity checker | Proves `single_session` vs. `sequential_handoff` on iPhone 13 Pro and exports valid bundles to macOS |
-| **2. Classical DfF** | [`02-classical-dff-calibration`](openspec/changes/02-classical-dff-calibration/proposal.md) | Python DfF prototype, `1/d` LiDAR calibration LUT, Metal/Accelerate on-device DfF, live preview & buffer release | Confirms handheld DfF `AbsRel`/`RMSE` vs. LiDAR, `< 250–500 ms` latency, and post-DfF RAM reclamation |
-| **3. On-Device VLM** | [`03-ondevice-vlm-runner`](openspec/changes/03-ondevice-vlm-runner/proposal.md) | Set-of-Mark UI, `rgb_only` / `visual_colormap` / `metric_prompt` formatters, 4-bit FastVLM/SmolVLM2 runner, telemetry | Proves zero Jetsam OOM kills on 6 GB iPhone 13 Pro and logs valid `ondevice_vlm_runs.json` |
-| **4. Track B Eval** | [`04-depth-3d-benchmark`](openspec/changes/04-depth-3d-benchmark/proposal.md) | Multi-scene (30–60 scenes) Classical DfF vs. Neural DfF vs. Depth Anything V2 / Depth Pro vs. LiDAR + 3D `.ply` + `mono_fm_depth.bin` | Quantifies 2D/3D depth trade-offs and exports `mono_fm_depth.bin` for Track A |
-| **5. Track A Eval** | [`05-spatial-vqa-benchmark`](openspec/changes/05-spatial-vqa-benchmark/proposal.md) | SoM VQA suite, LiDAR GT + QA audit, Cloud vs. On-Device evaluation matrix, Pareto & cross-track correlation plots | Produces final accuracy-vs-efficiency tables and Track B -> Track A correlation results |
-
-### Working with the OpenSpec Workflow
-
-Inspect all active changes and verify specification compliance using the OpenSpec CLI:
+Python 3.10 or newer is required. Install the package and its core dependencies from the `python/` directory:
 
 ```bash
-openspec list
-openspec status --change "01-capture-hardware-spike"
-openspec validate "01-capture-hardware-spike" --strict
+cd python
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-To begin implementing Milestone 1, run `/openspec-apply-change 01-capture-hardware-spike` in your agent workflow.
+The core install supports Scene Bundle handling, classical DfF, and reporting. Install optional model dependencies for Track B neural/monocular adapters or local VLM inference:
 
----
+```bash
+python -m pip install -e '.[bench]'
+```
 
-## Repository Structure
+For Core ML-specific profiling tools on macOS, install the optional extra with `python -m pip install -e '.[coreml]'`. Run the Python tests from `python/`:
+
+```bash
+python -m pytest
+```
+
+## Scene Bundle v1
+
+Each scene is a directory named `scene_<timestamp>_<id>/`. The capture bundle contains:
 
 ```text
-focusfusion/
-├── README.md
-├── assets/
-│   └── icon.svg
-└── openspec/
-    ├── config.yaml
-    ├── specs/               # Durable specs (populated as changes are archived)
-    └── changes/
-        ├── 01-capture-hardware-spike/
-        ├── 02-classical-dff-calibration/
-        ├── 03-ondevice-vlm-runner/
-        ├── 04-depth-3d-benchmark/
-        └── 05-spatial-vqa-benchmark/
+scene_<timestamp>_<id>/
+├── metadata.json              # schema, capture mode, dimensions/intrinsics, sweep and camera metadata
+├── rgb_reference.png          # reference image
+├── rgb_frames/
+│   └── frame_00.png ...       # focal stack
+├── lidar_depth.bin            # little-endian Float32 meters on the LiDAR grid
+└── lidar_confidence.bin       # UInt8 confidence values (0, 1, or 2), same grid as LiDAR depth
 ```
 
-*(Planned code directories during implementation: Swift/Metal iOS app, Python DfF/benchmark packages, and `scripts/verify_scene_bundle.py`.)*
+Derived files are added as workflows run. These include `dff_depth.bin` and `dff_run_metadata.json` for DfF, `calibration_lut.json` for scene-level calibration data when applicable, `mono_fm_depth.bin` for a Track B export, `som_markers.json` for annotations, and `ondevice_vlm_runs.json` for VLM results and telemetry. Depth binaries are row-major Float32 meters; dimensions and alignment are described by the scene metadata and the producing workflow.
 
----
+Validate a bundle before evaluating it:
 
-## Deferred / Future Work
+```bash
+python scripts/verify_scene_bundle.py data/captures/scene_20261204_044857_f3e42f
+```
 
-- **On-device Neural DfF**: Converting a lightweight learned focal-stack network to CoreML if time and the 6 GB RAM envelope allow.
-- **Ungrounded Natural-Language Spatial VQA**: Replacing manual/scripted Set-of-Mark `[1]`, `[2]` overlays with on-device open-vocabulary detection or segmentation (e.g., YOLO / Apple Vision) mapped automatically to depth patches.
+The verifier checks the Scene Bundle v1 schema, images, dimensions, focal sweep, and LiDAR depth/confidence files.
 
----
+## Python workflows
+
+Run module CLIs from the `python/` directory after activating the environment above.
+
+### Classical DfF
+
+Fit a calibration LUT from one or more paired captures:
+
+```bash
+python -m focusfusion_dff.cli calibrate \
+  ../data/captures/scene_20261204_044857_f3e42f \
+  ../data/captures/scene_20261204_045016_66708c \
+  --out ../outputs/calibration_lut.json
+```
+
+Run inference on a bundle or evaluate it against its LiDAR reference:
+
+```bash
+python -m focusfusion_dff.cli infer ../data/captures/scene_20261204_044857_f3e42f \
+  --lut ../outputs/calibration_lut.json
+
+python -m focusfusion_dff.cli evaluate ../data/captures/scene_20261204_044857_f3e42f \
+  --lut ../outputs/calibration_lut.json \
+  --report-dir ../outputs/eval/dff
+```
+
+Inference maps focus estimates through the supplied calibration LUT; the standalone inference path does not read LiDAR. Evaluation uses LiDAR to calculate comparison metrics and diagnostic images.
+
+### Track B: depth and 3D
+
+Evaluate one or more bundles (or a parent directory of bundles):
+
+```bash
+python -m focusfusion_eval.cli ../data/captures \
+  --out-dir ../outputs/eval/track_b \
+  --methods classical_dff depth_anything_v2_small depth_pro
+```
+
+The CLI can also select `depth_anything_v2_large` and optional neural DfF backends (`dfv`, `focusmamba`, `aif_depthnet`, or a custom adapter). Model weights and optional dependencies may be needed. Reports include per-scene and aggregate depth metrics; point clouds, plots, and `mono_fm_depth.bin` exports can be controlled with CLI flags. Run `python -m focusfusion_eval.cli --help` for options.
+
+### Track A: spatial VQA
+
+Generate a question suite and QA audit manifest from annotated bundles:
+
+```bash
+python -m focusfusion_vqa.cli generate ../data/captures \
+  --out-dir ../outputs/eval/track_a
+```
+
+The suite covers relative ordering, metric distance, depth gaps, and multi-marker ordering. Review the generated audit manifest before scoring. The runner supports a seven-cell matrix: RGB-only, plus DfF, monocular depth, or LiDAR represented as either a visual colormap or compact metric prompt.
+
+Available CLI subcommands include `apply-audit`, `run-cloud`, `run-offline`, `ingest-ondevice`, and `evaluate`. Cloud runs use OpenRouter and require `OPENROUTER_API_KEY` in the local environment. Responses are cached on disk; keep API keys out of source control. Device runs can be ingested from each scene's `ondevice_vlm_runs.json`; scoring can produce summary/Pareto reports and, when bundle inputs are supplied, correlate VQA accuracy with Track B depth error.
+
+```bash
+python -m focusfusion_vqa.cli --help
+python -m focusfusion_dff.cli --help
+python -m focusfusion_eval.cli --help
+```
+
+## Repository layout
+
+```text
+FocusFusionCapture/             iOS app, capture, DfF, VLM, and UI
+  FocusFusionCaptureTests/       Swift tests
+python/
+  focusfusion_dff/               Python DfF, bundle I/O, and calibration
+  focusfusion_eval/              Track B depth/3D evaluation
+  focusfusion_vqa/               Track A spatial VQA benchmark
+  tests/                         Python tests
+scripts/                         Bundle validation and profiling utilities
+data/captures/                   Example Scene Bundle v1 captures
+outputs/                         Evaluation, diagnostic, and profiling outputs
+openspec/specs/                  Current durable specifications
+openspec/changes/                Active OpenSpec changes
+openspec/changes/archive/        Completed change records
+```
+
+OpenSpec documents the capture, DfF, on-device VQA, and spatial VQA behavior. The Python CLIs' `--help` output is the authoritative reference for command options.

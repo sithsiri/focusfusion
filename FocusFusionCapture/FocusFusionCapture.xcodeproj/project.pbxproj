@@ -39,6 +39,9 @@
 		A10000300000000000000001 /* VQAWorkflowCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000310000000000000001 /* VQAWorkflowCoordinator.swift */; };
 		A10000310000000000000001 /* SoMAnnotationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000320000000000000001 /* SoMAnnotationView.swift */; };
 		A10000320000000000000001 /* VQAEvaluationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000330000000000000001 /* VQAEvaluationView.swift */; };
+		A10000330000000000000001 /* FocusCalibrationFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000340000000000000001 /* FocusCalibrationFitter.swift */; };
+		A10000340000000000000001 /* FocusCalibrationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000350000000000000001 /* FocusCalibrationView.swift */; };
+		A10000350000000000000001 /* DffRunMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000360000000000000001 /* DffRunMetadataStore.swift */; };
 		A20000040000000000000001 /* OnDeviceVLMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* OnDeviceVLMTests.swift */; };
 		A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* FocusFusionCaptureTests.swift */; };
 		A20000020000000000000001 /* DffPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* DffPipelineTests.swift */; };
@@ -95,6 +98,9 @@
 		B10000310000000000000001 /* VQAWorkflowCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VQAWorkflowCoordinator.swift; sourceTree = "<group>"; };
 		B10000320000000000000001 /* SoMAnnotationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoMAnnotationView.swift; sourceTree = "<group>"; };
 		B10000330000000000000001 /* VQAEvaluationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VQAEvaluationView.swift; sourceTree = "<group>"; };
+		B10000340000000000000001 /* FocusCalibrationFitter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusCalibrationFitter.swift; sourceTree = "<group>"; };
+		B10000350000000000000001 /* FocusCalibrationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusCalibrationView.swift; sourceTree = "<group>"; };
+		B10000360000000000000001 /* DffRunMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffRunMetadataStore.swift; sourceTree = "<group>"; };
 		B20000040000000000000001 /* OnDeviceVLMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVLMTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* FocusFusionCaptureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FocusFusionCaptureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* FocusFusionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusFusionCaptureTests.swift; sourceTree = "<group>"; };
@@ -179,6 +185,7 @@
 				B10000190000000000000001 /* DepthComparisonView.swift */,
 				B10000320000000000000001 /* SoMAnnotationView.swift */,
 				B10000330000000000000001 /* VQAEvaluationView.swift */,
+				B10000350000000000000001 /* FocusCalibrationView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -210,6 +217,8 @@
 				B10000160000000000000001 /* MetalDffPipeline.swift */,
 				B10000170000000000000001 /* DepthMetricsAndPreview.swift */,
 				B10000180000000000000001 /* DffShaders.metal */,
+				B10000340000000000000001 /* FocusCalibrationFitter.swift */,
+				B10000360000000000000001 /* DffRunMetadataStore.swift */,
 			);
 			path = DfF;
 			sourceTree = "<group>";
@@ -386,6 +395,9 @@
 				A10000300000000000000001 /* VQAWorkflowCoordinator.swift in Sources */,
 				A10000310000000000000001 /* SoMAnnotationView.swift in Sources */,
 				A10000320000000000000001 /* VQAEvaluationView.swift in Sources */,
+				A10000330000000000000001 /* FocusCalibrationFitter.swift in Sources */,
+				A10000340000000000000001 /* FocusCalibrationView.swift in Sources */,
+				A10000350000000000000001 /* DffRunMetadataStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

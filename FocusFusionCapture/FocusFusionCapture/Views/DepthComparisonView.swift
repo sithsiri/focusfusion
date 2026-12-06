@@ -1,16 +1,102 @@
 import SwiftUI
 
 struct DepthComparisonView: View {
-    let package: DepthPreviewPackage
+    @State private var package: DepthPreviewPackage
+    let bundleURL: URL?
+    let isBusy: Bool
+    let onRerunDff: (() async throws -> DepthPreviewPackage)?
+    let onOpenVQA: (() -> Void)?
+
+    @State private var isRerunning = false
+    @State private var rerunError: String?
+    @State private var pendingOpenVQA = false
     @Environment(\.dismiss) private var dismiss
+
+    init(
+        package: DepthPreviewPackage,
+        bundleURL: URL? = nil,
+        isBusy: Bool = false,
+        onRerunDff: (() async throws -> DepthPreviewPackage)? = nil,
+        onOpenVQA: (() -> Void)? = nil
+    ) {
+        _package = State(initialValue: package)
+        self.bundleURL = bundleURL
+        self.isBusy = isBusy
+        self.onRerunDff = onRerunDff
+        self.onOpenVQA = onOpenVQA
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(package.sceneId)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(package.sceneId)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        if let runMeta = package.dffRunMetadata {
+                            Text("DfF Run: \(runMeta.timestampIso8601)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                            Text("LUT: \(runMeta.lutFingerprint.compactSummary)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let rerunError {
+                        Text(rerunError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
+                    if onRerunDff != nil || onOpenVQA != nil {
+                        HStack(spacing: 10) {
+                            if let onRerunDff {
+                                Button {
+                                    guard !isRerunning, !isBusy else { return }
+                                    isRerunning = true
+                                    rerunError = nil
+                                    Task {
+                                        do {
+                                            package = try await onRerunDff()
+                                        } catch {
+                                            rerunError = error.localizedDescription
+                                        }
+                                        isRerunning = false
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isRerunning {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        } else {
+                                            Image(systemName: "arrow.clockwise")
+                                        }
+                                        Text(isRerunning ? "Rerunning DfF..." : "Rerun DfF")
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(isRerunning || isBusy)
+                            }
+
+                            if onOpenVQA != nil {
+                                Button {
+                                    pendingOpenVQA = true
+                                    dismiss()
+                                } label: {
+                                    Label("Run VQA", systemImage: "scope")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isRerunning)
+                            }
+                        }
+                    }
 
                     HStack(spacing: 10) {
                         depthCard(title: "Classical DfF", image: package.dffColorImage)
@@ -50,6 +136,12 @@ struct DepthComparisonView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                }
+            }
+            .onDisappear {
+                if pendingOpenVQA {
+                    pendingOpenVQA = false
+                    onOpenVQA?()
                 }
             }
         }

@@ -8,6 +8,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
+from .bundle import SceneBundle, rgb_to_luma
 from .registration import RegisteredStack
 
 
@@ -20,15 +21,15 @@ class CostVolumeConfig:
     focus_operator: FocusOperator = "modified_laplacian"
     laplacian_step: int = 1
     filter_mode: FilterMode = "guided"
-    guided_radius: int = 24
-    guided_eps: float = 1e-3
+    guided_radius: int = 16
+    guided_eps: float = 2e-4
     bilateral_radius: int = 9
     bilateral_sigma_space: float = 6.0
     bilateral_sigma_color: float = 0.08
-    noise_floor: float = 1e-3
+    noise_floor: float = 4e-3
     boundary_confidence_scale: float = 0.25
     refine_lens_with_confidence: bool = True
-    refinement_radius: int = 32
+    refinement_radius: int = 40
     refinement_min_weight: float = 1e-4
 
 
@@ -139,9 +140,106 @@ def joint_bilateral_filter_gray(
     )
 
 
+def compute_hires_raw_volume(
+    bundle: SceneBundle,
+    registered: RegisteredStack,
+    config: CostVolumeConfig | None = None,
+    *,
+    focus_scale: int = 2,
+) -> np.ndarray | None:
+    """Compute raw focus volume at `focus_scale`x working resolution and INTER_AREA downsample.
+
+    Returns `None` when `focus_scale <= 1`, input RGB resolution is below
+    `focus_scale * working_resolution`, or per-frame registration warps are unavailable.
+    """
+    scale = int(focus_scale)
+    if scale <= 1:
+        return None
+    w, h = registered.working_width, registered.working_height
+    hi_w, hi_h = w * scale, h * scale
+    if bundle.rgb_width < hi_w or bundle.rgb_height < hi_h:
+        return None
+    n_slices = len(bundle.frames)
+    if len(registered.frame_results) != n_slices:
+        return None
+
+    cfg = config or CostVolumeConfig()
+    s_f = float(scale)
+    raw_volume = np.empty((n_slices, h, w), dtype=np.float32)
+
+    for k, (frame, fres) in enumerate(zip(bundle.frames, registered.frame_results)):
+        src_hi = cv2.resize(
+            rgb_to_luma(frame.image_rgb),
+            (hi_w, hi_h),
+            interpolation=cv2.INTER_AREA,
+        ).astype(np.float32, copy=False)
+
+        warp_hi = fres.warp_matrix.astype(np.float32, copy=True)
+        m00, m01, m02 = float(warp_hi[0, 0]), float(warp_hi[0, 1]), float(warp_hi[0, 2])
+        m10, m11, m12 = float(warp_hi[1, 0]), float(warp_hi[1, 1]), float(warp_hi[1, 2])
+        warp_hi[0, 2] = np.float32(s_f * m02 + 0.5 * (s_f - 1.0) * (1.0 - m00 - m01))
+        warp_hi[1, 2] = np.float32(s_f * m12 + 0.5 * (s_f - 1.0) * (1.0 - m10 - m11))
+
+        aligned_hi = cv2.warpAffine(
+            src_hi,
+            warp_hi,
+            (hi_w, hi_h),
+            flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+            borderMode=cv2.BORDER_REPLICATE,
+        ).astype(np.float32, copy=False)
+        focus_hi = compute_focus_slice(
+            aligned_hi,
+            operator=cfg.focus_operator,
+            laplacian_step=cfg.laplacian_step,
+        )
+        raw_volume[k] = cv2.resize(
+            focus_hi,
+            (w, h),
+            interpolation=cv2.INTER_AREA,
+        ).astype(np.float32, copy=False)
+
+    return raw_volume
+
+
+def _refine_lens_pass(
+    guide: np.ndarray,
+    lens_map: np.ndarray,
+    weights: np.ndarray,
+    *,
+    radius: int,
+    eps: float,
+    u_min: float,
+    u_max: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run one confidence-weighted guided normalization pass on `lens_map`."""
+    ksize = (2 * radius + 1, 2 * radius + 1)
+    mean_g = cv2.boxFilter(guide, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT_101)
+    mean_gg = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize, borderType=cv2.BORDER_REFLECT_101)
+    var_g = np.maximum(mean_gg - mean_g * mean_g, 0.0)
+    precomp = (mean_g, var_g)
+    num = guided_filter_gray(
+        guide,
+        weights * lens_map,
+        radius=radius,
+        eps=eps,
+        _precomputed_guide=precomp,
+    )
+    den = guided_filter_gray(
+        guide,
+        weights,
+        radius=radius,
+        eps=eps,
+        _precomputed_guide=precomp,
+    )
+    refined = np.clip(num / np.maximum(den, np.float32(1e-5)), u_min, u_max).astype(np.float32)
+    return refined, den
+
+
 def build_focus_cost_volume(
     registered: RegisteredStack,
     config: CostVolumeConfig | None = None,
+    *,
+    raw_volume: np.ndarray | None = None,
 ) -> CostVolumeResult:
     """Construct, edge-aware filter, and sub-frame interpolate a 3D focus cost volume."""
     cfg = config or CostVolumeConfig()
@@ -150,16 +248,23 @@ def build_focus_cost_volume(
     if n_slices < 3:
         raise ValueError(f"Need at least 3 slices for quadratic interpolation, got {n_slices}")
 
-    raw_volume = np.empty((n_slices, height, width), dtype=np.float32)
-    for k in range(n_slices):
-        raw_volume[k] = compute_focus_slice(
-            aligned[k],
-            operator=cfg.focus_operator,
-            laplacian_step=cfg.laplacian_step,
-        )
+    if raw_volume is None:
+        raw_vol = np.empty((n_slices, height, width), dtype=np.float32)
+        for k in range(n_slices):
+            raw_vol[k] = compute_focus_slice(
+                aligned[k],
+                operator=cfg.focus_operator,
+                laplacian_step=cfg.laplacian_step,
+            )
+    else:
+        raw_vol = np.asarray(raw_volume, dtype=np.float32)
+        if raw_vol.shape != (n_slices, height, width):
+            raise ValueError(
+                f"raw_volume shape {raw_vol.shape} does not match expected {(n_slices, height, width)}"
+            )
 
     guide = registered.reference_luma.astype(np.float32, copy=False)
-    filtered_volume = np.empty_like(raw_volume)
+    filtered_volume = np.empty_like(raw_vol)
 
     if cfg.filter_mode == "guided":
         ksize = (2 * cfg.guided_radius + 1, 2 * cfg.guided_radius + 1)
@@ -170,7 +275,7 @@ def build_focus_cost_volume(
         for k in range(n_slices):
             filtered_volume[k] = guided_filter_gray(
                 guide,
-                raw_volume[k],
+                raw_vol[k],
                 radius=cfg.guided_radius,
                 eps=cfg.guided_eps,
                 _precomputed_guide=precomp,
@@ -179,13 +284,13 @@ def build_focus_cost_volume(
         for k in range(n_slices):
             filtered_volume[k] = joint_bilateral_filter_gray(
                 guide,
-                raw_volume[k],
+                raw_vol[k],
                 radius=cfg.bilateral_radius,
                 sigma_space=cfg.bilateral_sigma_space,
                 sigma_color=cfg.bilateral_sigma_color,
             )
     elif cfg.filter_mode == "none":
-        filtered_volume[:] = raw_volume
+        filtered_volume[:] = raw_vol
     else:
         raise ValueError(f"Unsupported filter_mode: {cfg.filter_mode!r}")
 
@@ -227,26 +332,45 @@ def build_focus_cost_volume(
 
     if cfg.refine_lens_with_confidence and cfg.filter_mode != "none":
         weights = np.maximum(confidence_map**3, np.float32(cfg.refinement_min_weight))
-        num = guided_filter_gray(
-            guide,
-            weights * lens_position_map,
-            radius=cfg.refinement_radius,
-            eps=cfg.guided_eps,
-        )
-        den = guided_filter_gray(
-            guide,
-            weights,
-            radius=cfg.refinement_radius,
-            eps=cfg.guided_eps,
-        )
-        u_min = float(lens_arr[0])
-        u_max = float(lens_arr[-1])
-        lens_position_map = np.clip(num / np.maximum(den, np.float32(1e-5)), u_min, u_max).astype(
-            np.float32
-        )
+        u_min = float(np.min(lens_arr))
+        u_max = float(np.max(lens_arr))
+        if cfg.refinement_radius >= 24:
+            pass1_radius = max(8, cfg.refinement_radius // 2)
+            lens_position_map, den1 = _refine_lens_pass(
+                guide,
+                lens_position_map,
+                weights,
+                radius=pass1_radius,
+                eps=cfg.guided_eps,
+                u_min=u_min,
+                u_max=u_max,
+            )
+            weights2 = np.maximum(
+                weights,
+                np.clip(den1, np.float32(cfg.refinement_min_weight), np.float32(1.0)),
+            )
+            lens_position_map, _ = _refine_lens_pass(
+                guide,
+                lens_position_map,
+                weights2,
+                radius=cfg.refinement_radius,
+                eps=cfg.guided_eps,
+                u_min=u_min,
+                u_max=u_max,
+            )
+        else:
+            lens_position_map, _ = _refine_lens_pass(
+                guide,
+                lens_position_map,
+                weights,
+                radius=cfg.refinement_radius,
+                eps=cfg.guided_eps,
+                u_min=u_min,
+                u_max=u_max,
+            )
 
     return CostVolumeResult(
-        raw_volume=raw_volume,
+        raw_volume=raw_vol,
         filtered_volume=filtered_volume,
         peak_indices=peak_idx,
         continuous_indices=continuous_idx,

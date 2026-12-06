@@ -38,7 +38,7 @@ private struct DffProfileRunnerView: View {
             .task {
                 await Task.detached(priority: .userInitiated) {
                     guard let bundle = SceneBundleWriter.listSavedBundles().first,
-                          let lut = CalibrationLUT.loadBundledDefault(),
+                          let lut = CalibrationLUT.loadActive(),
                           let pipeline = try? MetalDffPipeline() else {
                         return
                     }

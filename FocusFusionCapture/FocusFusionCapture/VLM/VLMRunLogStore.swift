@@ -36,6 +36,9 @@ struct OnDeviceVLMRunRecord: Codable, Sendable, Equatable, Identifiable {
     let thermalStatePeak: ThermalLevel
     let thermalStateEnd: ThermalLevel
     let provenance: String
+    let maxTokens: Int?
+    let parentRunId: String?
+    let dffRunTimestampIso8601: String?
 
     var id: String { runId }
 
@@ -68,6 +71,9 @@ struct OnDeviceVLMRunRecord: Codable, Sendable, Equatable, Identifiable {
         case thermalStatePeak = "thermal_state_peak"
         case thermalStateEnd = "thermal_state_end"
         case provenance
+        case maxTokens = "max_tokens"
+        case parentRunId = "parent_run_id"
+        case dffRunTimestampIso8601 = "dff_run_timestamp_iso8601"
     }
 
     static func make(
@@ -77,6 +83,9 @@ struct OnDeviceVLMRunRecord: Codable, Sendable, Equatable, Identifiable {
         question: String,
         outcome: VLMStagedRunOutcome,
         provenance: String = defaultProvenance,
+        maxTokens: Int? = nil,
+        parentRunId: String? = nil,
+        dffRunTimestampIso8601: String? = nil,
         now: Date = Date()
     ) -> OnDeviceVLMRunRecord {
         let t = outcome.telemetry
@@ -108,7 +117,10 @@ struct OnDeviceVLMRunRecord: Codable, Sendable, Equatable, Identifiable {
             thermalStateStart: t.thermalStateStart,
             thermalStatePeak: t.thermalStatePeak,
             thermalStateEnd: t.thermalStateEnd,
-            provenance: provenance
+            provenance: provenance,
+            maxTokens: maxTokens,
+            parentRunId: parentRunId,
+            dffRunTimestampIso8601: dffRunTimestampIso8601
         )
     }
 

@@ -85,7 +85,7 @@ enum SweepExposurePolicyError: LocalizedError {
 }
 
 enum SweepExposurePolicy {
-    static let maximumDurationSeconds = 1.0 / 60.0
+    static let maximumDurationSeconds = 1.0 / 30.0
 
     static func limited(
         durationSeconds: Double,

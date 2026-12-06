@@ -10,6 +10,7 @@ final class SoMAnnotationViewModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var errorMessage: String?
     @Published var hasSavedMarkersOnDisk: Bool = false
+    @Published var didAutoResampleStaleDfF: Bool = false
 
     let bundleURL: URL
 
@@ -19,14 +20,47 @@ final class SoMAnnotationViewModel: ObservableObject {
 
     func load() {
         errorMessage = nil
+        didAutoResampleStaleDfF = false
         do {
             let input = try SceneBundleV1Reader.load(bundleURL: bundleURL)
             self.bundleInput = input
             if let saved = try SoMAnnotationStore.load(from: bundleURL) {
-                self.markers = saved.markers
                 self.patchRadius = saved.defaultPatchRadius
                 self.hasSavedMarkersOnDisk = true
-                self.statusMessage = "Loaded \(saved.markers.count) marker(s) from som_markers.json"
+
+                if isDfFNewerThanSoM(saved: saved), let dffMap = input.dffDepth {
+                    self.markers = saved.markers.map { marker in
+                        let freshDff = DepthPatchSampler.sampleMedianDepth(
+                            in: dffMap,
+                            normalizedXY: marker.normalizedXY,
+                            patchRadius: marker.patchRadius,
+                            referenceWidth: input.referenceWidth,
+                            referenceHeight: input.referenceHeight
+                        )
+                        let lidarTarget = input.alignedLidarDepth ?? input.lidarDepth
+                        let lidar = marker.lidarDepthM ?? lidarTarget.flatMap {
+                            DepthPatchSampler.sampleMedianDepth(
+                                in: $0,
+                                normalizedXY: marker.normalizedXY,
+                                patchRadius: marker.patchRadius,
+                                referenceWidth: input.referenceWidth,
+                                referenceHeight: input.referenceHeight
+                            )
+                        }
+                        return SoMMarker(
+                            id: marker.id,
+                            normalizedXY: marker.normalizedXY,
+                            patchRadius: marker.patchRadius,
+                            dffDepthM: freshDff,
+                            lidarDepthM: lidar
+                        )
+                    }
+                    self.didAutoResampleStaleDfF = true
+                    self.statusMessage = "Newer DfF output detected; auto-resampled \(saved.markers.count) marker(s) from current dff_depth.bin"
+                } else {
+                    self.markers = saved.markers
+                    self.statusMessage = "Loaded \(saved.markers.count) marker(s) from som_markers.json"
+                }
             } else {
                 self.markers = []
                 self.hasSavedMarkersOnDisk = false
@@ -36,6 +70,22 @@ final class SoMAnnotationViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func isDfFNewerThanSoM(saved: SoMAnnotationSet) -> Bool {
+        let (_, dffDate) = DffRunMetadataStore.latestDffTimestamp(in: bundleURL)
+        guard let dffDate else { return false }
+
+        let somDate: Date?
+        if let parsed = DffRunMetadataStore.parseISO8601Date(saved.updatedAtIso8601) {
+            somDate = parsed
+        } else {
+            let somURL = SoMAnnotationStore.fileURL(in: bundleURL)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: somURL.path)
+            somDate = attrs?[.modificationDate] as? Date
+        }
+        guard let somDate else { return false }
+        return dffDate > somDate
     }
 
     func addMarker(atNormalized point: CGPoint) {
@@ -91,6 +141,7 @@ final class SoMAnnotationViewModel: ObservableObject {
             try SoMAnnotationStore.save(set, to: bundleURL)
             markers = set.markers
             hasSavedMarkersOnDisk = true
+            didAutoResampleStaleDfF = false
             statusMessage = "Saved \(set.markers.count) marker(s) to som_markers.json"
             refreshRenderedPreview()
         } catch {
@@ -153,6 +204,15 @@ struct SoMAnnotationView: View {
                         Text(errorMessage)
                             .font(.caption)
                             .foregroundStyle(.red)
+                    }
+
+                    if viewModel.didAutoResampleStaleDfF {
+                        Label("DfF depth updated since last save — auto-resampled from current dff_depth.bin", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption)
+                            .foregroundStyle(.blue)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
 
                     if let statusMessage = viewModel.statusMessage {

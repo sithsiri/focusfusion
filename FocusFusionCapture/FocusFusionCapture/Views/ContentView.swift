@@ -1,12 +1,23 @@
 import SwiftUI
 
+private struct ContentDirectVQAItem: Identifiable {
+    var id: String { bundle.id }
+    let bundle: SavedSceneBundle
+    let sceneId: String
+    let markers: [SoMMarker]
+}
+
 struct ContentView: View {
     @StateObject private var coordinator = CameraSessionCoordinator()
     @State private var showBundleSheet = false
+    @State private var showCalibrationSheet = false
     @State private var showLogsSheet = false
     @State private var showDepthSheet = false
     @State private var somBundle: SavedSceneBundle?
+    @State private var directVQAItem: ContentDirectVQAItem?
     @State private var shareBundle: SavedSceneBundle?
+    @State private var isRerunningLastDfF = false
+    @State private var hudRerunError: String?
 
     var body: some View {
         ZStack {
@@ -29,15 +40,19 @@ struct ContentView: View {
         .sheet(isPresented: $showBundleSheet) {
             BundleListView(
                 bundles: coordinator.savedBundles,
+                coordinator: coordinator,
                 resourceReleaser: coordinator,
                 onRefresh: { coordinator.refreshSavedBundles() },
-                onComputeDepth: { bundle in
-                    try await coordinator.computeDepthPreview(for: bundle)
+                onComputeDepth: { bundle, forceRerun in
+                    try await coordinator.computeDepthPreview(for: bundle, forceRerun: forceRerun)
                 },
                 onResumeCapture: {
                     Task { await coordinator.resumeCaptureSessionIfNeeded() }
                 }
             )
+        }
+        .sheet(isPresented: $showCalibrationSheet) {
+            FocusCalibrationView(coordinator: coordinator)
         }
         .sheet(item: $somBundle) { bundle in
             SoMAnnotationView(
@@ -48,9 +63,32 @@ struct ContentView: View {
                 }
             )
         }
+        .sheet(item: $directVQAItem) { item in
+            VQAEvaluationView(
+                bundleURL: item.bundle.url,
+                sceneId: item.sceneId,
+                markers: item.markers,
+                resourceReleaser: coordinator,
+                onDismissResumeCapture: {
+                    Task { await coordinator.resumeCaptureSessionIfNeeded() }
+                }
+            )
+        }
         .sheet(isPresented: $showDepthSheet) {
             if let preview = coordinator.lastDepthPreview {
-                DepthComparisonView(package: preview)
+                let targetBundle = coordinator.savedBundles.first(where: { $0.id == preview.sceneId })
+                    ?? coordinator.lastSavedBundle
+                DepthComparisonView(
+                    package: preview,
+                    bundleURL: targetBundle?.url,
+                    isBusy: coordinator.phase.isBusy || coordinator.isBatchDffRunning,
+                    onRerunDff: targetBundle.map { bundle in
+                        { try await coordinator.computeDepthPreview(for: bundle, forceRerun: true) }
+                    },
+                    onOpenVQA: targetBundle.map { bundle in
+                        { openVQA(for: bundle) }
+                    }
+                )
             }
         }
         .sheet(isPresented: $showLogsSheet) {
@@ -71,6 +109,18 @@ struct ContentView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
+                Button {
+                    showCalibrationSheet = true
+                } label: {
+                    Label("Calibrate", systemImage: "scope")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                .disabled(coordinator.phase.isBusy)
+
                 Button {
                     showLogsSheet = true
                 } label: {
@@ -93,6 +143,12 @@ struct ContentView: View {
                     title: "AE/AWB",
                     value: coordinator.isAEAWBLocked ? "LOCKED" : "Auto",
                     tint: coordinator.isAEAWBLocked ? .blue : .gray
+                )
+
+                statusPill(
+                    title: "LUT",
+                    value: lutBadgeValue,
+                    tint: lutBadgeTint
                 )
             }
 
@@ -131,20 +187,37 @@ struct ContentView: View {
             }
 
             if let lastSceneId = coordinator.lastExportedSceneId {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text("Last: \(lastSceneId)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.white.opacity(0.9))
                         .lineLimit(1)
                     Spacer()
                     if let bundle = coordinator.lastSavedBundle {
+                        Button {
+                            rerunLastBundleDfF(bundle)
+                        } label: {
+                            if isRerunningLastDfF {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Text("Rerun DfF")
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(.mint)
+                        .controlSize(.mini)
+                        .disabled(isRerunningLastDfF || coordinator.phase.isBusy || coordinator.isBatchDffRunning)
+
                         Button("VQA") {
-                            somBundle = bundle
+                            openVQA(for: bundle)
                         }
                         .font(.caption2.weight(.semibold))
                         .buttonStyle(.bordered)
                         .tint(.yellow)
                         .controlSize(.mini)
+                        .disabled(coordinator.isBatchDffRunning)
 
                         Button("Export") {
                             shareBundle = bundle
@@ -154,6 +227,12 @@ struct ContentView: View {
                         .controlSize(.mini)
                     }
                 }
+            }
+
+            if let hudRerunError {
+                Text(hudRerunError)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
             }
 
             if let preview = coordinator.lastDepthPreview {
@@ -282,6 +361,28 @@ struct ContentView: View {
         }
     }
 
+    private var lutBadgeValue: String {
+        switch coordinator.activeCalibrationSource {
+        case .userOverride:
+            return "User"
+        case .bundledDefault:
+            return "Default"
+        case .none:
+            return "Missing"
+        }
+    }
+
+    private var lutBadgeTint: Color {
+        switch coordinator.activeCalibrationSource {
+        case .userOverride:
+            return .green
+        case .bundledDefault:
+            return .blue
+        case .none:
+            return .red
+        }
+    }
+
     private func statusPill(title: String, value: String, tint: Color) -> some View {
         HStack(spacing: 4) {
             Text("\(title):")
@@ -294,6 +395,32 @@ struct ContentView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(tint.opacity(0.45), in: Capsule())
+    }
+
+    private func rerunLastBundleDfF(_ bundle: SavedSceneBundle) {
+        guard !isRerunningLastDfF, !coordinator.phase.isBusy, !coordinator.isBatchDffRunning else { return }
+        isRerunningLastDfF = true
+        hudRerunError = nil
+        Task {
+            do {
+                _ = try await coordinator.computeDepthPreview(for: bundle, forceRerun: true)
+            } catch {
+                hudRerunError = error.localizedDescription
+            }
+            isRerunningLastDfF = false
+        }
+    }
+
+    private func openVQA(for bundle: SavedSceneBundle) {
+        if let somSet = try? SoMAnnotationStore.load(from: bundle.url), !somSet.markers.isEmpty {
+            directVQAItem = ContentDirectVQAItem(
+                bundle: bundle,
+                sceneId: somSet.sceneId,
+                markers: somSet.markers
+            )
+        } else {
+            somBundle = bundle
+        }
     }
 }
 

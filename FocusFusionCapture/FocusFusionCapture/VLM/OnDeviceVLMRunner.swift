@@ -81,6 +81,28 @@ enum VLMModelPreset: String, CaseIterable, Identifiable, Codable, Sendable {
             return false
         }
     }
+
+    static func preset(forModelId modelId: String) -> VLMModelPreset? {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = Self.allCases.first(where: { $0.huggingFaceId == trimmed || $0.rawValue == trimmed }) {
+            return exact
+        }
+        let lower = trimmed.lowercased()
+        return Self.allCases.first(where: {
+            $0.huggingFaceId.lowercased() == lower || $0.rawValue.lowercased() == lower
+        })
+    }
+
+    static func minimumAvailableMemoryMB(forModelId modelId: String) -> Double {
+        if let preset = preset(forModelId: modelId) {
+            return preset.minimumAvailableMemoryMB
+        }
+        let lower = modelId.lowercased()
+        if lower.contains("2.2b") { return smolVLM2_2_2B.minimumAvailableMemoryMB }
+        if lower.contains("1.5b") { return fastVLM1_5B.minimumAvailableMemoryMB }
+        if lower.contains("500m") { return smolVLM2_500M.minimumAvailableMemoryMB }
+        return fastVLM0_5B.minimumAvailableMemoryMB
+    }
 }
 
 enum VLMExecutionError: LocalizedError, Equatable {

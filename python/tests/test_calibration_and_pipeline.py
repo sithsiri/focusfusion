@@ -15,7 +15,9 @@ from focusfusion_dff.bundle import load_scene_bundle, read_depth_bin
 from focusfusion_dff.calibration import (
     CalibrationLUT,
     CalibrationSamplingConfig,
+    filter_calibration_outliers,
     fit_calibration_lut,
+    is_valid_monotonic_quadratic,
     sample_paired_calibration_pixels,
 )
 from focusfusion_dff.cost_volume import CostVolumeConfig, build_focus_cost_volume
@@ -226,3 +228,85 @@ def test_cli_end_to_end_on_real_captures_if_present(tmp_path: Path) -> None:
     assert len(report["scenes"]) == len(bundles)
     for b in bundles:
         assert (report_dir / f"{b.name}_comparison.png").is_file()
+
+
+
+def test_quadratic_monotonicity_full_domain_validation() -> None:
+    assert not is_valid_monotonic_quadratic(-20.0, 15.0, 11.0, u_min=0.0, u_max=1.0)
+    assert is_valid_monotonic_quadratic(-22.33, 13.01, 8.50, u_min=0.0, u_max=1.0)
+
+    bad_lut = CalibrationLUT(
+        schema_version="1.0",
+        device_model="iPhone 13 Pro",
+        machine_id="iPhone14,2",
+        camera_position="back_wide",
+        focus_operator="modified_laplacian",
+        filter_mode="guided",
+        working_resolution=(640, 480),
+        model_type="quadratic_inv_depth",
+        a=-20.0,
+        b=15.0,
+        c=11.0,
+        u_min=0.0,
+        u_max=1.0,
+        min_depth_m=0.25,
+        max_depth_m=5.0,
+        min_diopter=0.2,
+        max_diopter=4.0,
+        breathing_slope=-0.082,
+        breathing_intercept=1.058,
+        fit_diagnostics={},
+        created_at_iso8601="",
+    )
+    assert bad_lut.calibrated_diopter_range() is None
+
+
+def test_filter_calibration_outliers_rejects_flat_wall_extremes() -> None:
+    rng = np.random.default_rng(7)
+    v_in = rng.uniform(0.3, 3.0, size=400)
+    u_in = (v_in - 12.5) / (-15.0) + rng.normal(0.0, 0.004, size=400)
+    u_out = np.concatenate([np.full(40, 0.56), np.full(40, 0.89)])
+    v_out = np.concatenate([np.full(40, 0.35), np.full(40, 2.8)])
+
+    u_clean, v_clean = filter_calibration_outliers(
+        np.concatenate([u_in, u_out]),
+        np.concatenate([v_in, v_out]),
+    )
+    assert u_clean.size <= 410
+    assert u_clean.size >= 380
+    assert np.max(np.abs(v_clean - (-15.0 * u_clean + 12.5))) < 0.6
+
+
+def test_run_dff_inference_hires_focus_path(tmp_path: Path) -> None:
+    bdir = _make_calibrated_synthetic_bundle(
+        tmp_path, "scene_20261204_000205_hi01", near_depth_m=0.70, far_depth_m=1.80
+    )
+    lut = CalibrationLUT(
+        schema_version="1.0",
+        device_model="iPhone 13 Pro",
+        machine_id="iPhone14,2",
+        camera_position="back_wide",
+        focus_operator="modified_laplacian",
+        filter_mode="guided",
+        working_resolution=(80, 60),
+        model_type="affine_inv_depth",
+        a=-15.0,
+        b=12.5,
+        c=0.0,
+        u_min=0.0,
+        u_max=1.0,
+        min_depth_m=0.25,
+        max_depth_m=5.0,
+        min_diopter=0.2,
+        max_diopter=4.0,
+        breathing_slope=-0.082,
+        breathing_intercept=1.058,
+        fit_diagnostics={},
+        created_at_iso8601="",
+    )
+    cc = CostVolumeConfig(guided_radius=6, refinement_radius=8)
+    out = run_dff_inference(bdir, lut, cv_config=cc, focus_scale=2)
+    assert out.dff_depth_working_m.shape == (60, 80)
+    assert out.dff_depth_m.shape == (120, 160)
+    metrics = evaluate_dff_against_lidar(bdir, out.output_path)
+    assert metrics.abs_rel < 0.15

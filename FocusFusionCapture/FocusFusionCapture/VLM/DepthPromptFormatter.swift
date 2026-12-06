@@ -110,12 +110,17 @@ enum DepthPromptFormatter {
         condition: DepthCondition,
         depthSource: DepthSource,
         supportsMultipleImages: Bool,
-        maxLongEdge: Int? = 896
+        maxLongEdge: Int? = 896,
+        preferLiveBundleDepths: Bool = false
     ) throws -> FormattedVQAInput {
         try validate(condition: condition, depthSource: depthSource)
 
         let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedMarkers = resolveMarkerDepthsIfNeeded(markers: markers, bundle: bundle)
+        let resolvedMarkers = resolveMarkerDepthsIfNeeded(
+            markers: markers,
+            bundle: bundle,
+            preferLiveBundleDepths: preferLiveBundleDepths
+        )
         let markedRGBBase = SoMMarkerRenderer.render(
             markers: resolvedMarkers,
             onto: bundle.referenceRGB,
@@ -254,17 +259,29 @@ enum DepthPromptFormatter {
 
     private static func resolveMarkerDepthsIfNeeded(
         markers: [SoMMarker],
-        bundle: SceneBundleV1Input
+        bundle: SceneBundleV1Input,
+        preferLiveBundleDepths: Bool
     ) -> [SoMMarker] {
         markers.map { marker in
-            let dff = marker.dffDepthM ?? bundle.dffDepth.flatMap {
-                DepthPatchSampler.sampleMedianDepth(
-                    in: $0,
+            let dff: Double?
+            if preferLiveBundleDepths, let dffMap = bundle.dffDepth {
+                dff = DepthPatchSampler.sampleMedianDepth(
+                    in: dffMap,
                     normalizedXY: marker.normalizedXY,
                     patchRadius: marker.patchRadius,
                     referenceWidth: bundle.referenceWidth,
                     referenceHeight: bundle.referenceHeight
                 )
+            } else {
+                dff = marker.dffDepthM ?? bundle.dffDepth.flatMap {
+                    DepthPatchSampler.sampleMedianDepth(
+                        in: $0,
+                        normalizedXY: marker.normalizedXY,
+                        patchRadius: marker.patchRadius,
+                        referenceWidth: bundle.referenceWidth,
+                        referenceHeight: bundle.referenceHeight
+                    )
+                }
             }
             let lidarTarget = bundle.alignedLidarDepth ?? bundle.lidarDepth
             let lidar = marker.lidarDepthM ?? lidarTarget.flatMap {

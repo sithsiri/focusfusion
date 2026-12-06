@@ -12,7 +12,12 @@ import numpy as np
 
 from .bundle import load_scene_bundle, project_lidar_to_grid, read_depth_bin, write_depth_bin
 from .calibration import CalibrationLUT
-from .cost_volume import CostVolumeConfig, CostVolumeResult, build_focus_cost_volume
+from .cost_volume import (
+    CostVolumeConfig,
+    CostVolumeResult,
+    build_focus_cost_volume,
+    compute_hires_raw_volume,
+)
 from .registration import RegistrationConfig, RegisteredStack, register_focal_stack
 
 
@@ -59,6 +64,7 @@ def run_dff_inference(
     output_path: str | Path | None = None,
     reg_config: RegistrationConfig | None = None,
     cv_config: CostVolumeConfig | None = None,
+    focus_scale: int = 2,
 ) -> DffInferenceOutput:
     """Run standalone metric DfF inference without reading lidar_depth.bin."""
     resolved_lut = lut if isinstance(lut, CalibrationLUT) else CalibrationLUT.load(lut)
@@ -66,18 +72,20 @@ def run_dff_inference(
     # Critical: load_lidar=False guarantees lidar_depth.bin / lidar_confidence.bin are never opened
     bundle = load_scene_bundle(bundle_dir, load_lidar=False)
 
-    rc = reg_config or RegistrationConfig(
+    base_rc = reg_config or RegistrationConfig(
         working_width=resolved_lut.working_resolution[0],
         working_height=resolved_lut.working_resolution[1],
         default_breathing_slope=resolved_lut.breathing_slope,
     )
+    rc = base_rc.oriented_for(bundle.rgb_width, bundle.rgb_height)
     cc = cv_config or CostVolumeConfig(
         focus_operator=resolved_lut.focus_operator,  # type: ignore[arg-type]
         filter_mode=resolved_lut.filter_mode,  # type: ignore[arg-type]
     )
 
     registered = register_focal_stack(bundle, rc)
-    cost_volume = build_focus_cost_volume(registered, cc)
+    raw_vol = compute_hires_raw_volume(bundle, registered, cc, focus_scale=focus_scale)
+    cost_volume = build_focus_cost_volume(registered, cc, raw_volume=raw_vol)
 
     depth_working = resolved_lut.evaluate(cost_volume.lens_position_map)
     depth_full = cv2.resize(

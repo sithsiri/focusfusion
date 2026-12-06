@@ -13,7 +13,12 @@ import numpy as np
 from sklearn.linear_model import HuberRegressor, RANSACRegressor, Ridge
 
 from .bundle import SceneBundle, load_scene_bundle, project_lidar_to_grid
-from .cost_volume import CostVolumeConfig, CostVolumeResult, build_focus_cost_volume
+from .cost_volume import (
+    CostVolumeConfig,
+    CostVolumeResult,
+    build_focus_cost_volume,
+    compute_hires_raw_volume,
+)
 from .registration import RegistrationConfig, RegisteredStack, register_focal_stack
 
 
@@ -27,7 +32,8 @@ class CalibrationSamplingConfig:
     max_depth_m: float = 5.0
     edge_erosion_kernel: int = 5
     max_lidar_gradient_m: float = 0.08
-    min_dff_confidence: float = 0.40
+    min_dff_confidence: float = 0.45
+    boundary_u_margin: float = 1e-3
     diopter_bin_width: float = 0.10
     max_samples_per_bin: int = 1000
     ransac_residual_u: float = 0.025
@@ -70,6 +76,46 @@ class CalibrationLUT:
         )
         inv_d = np.clip(inv_d, np.float32(self.min_diopter), np.float32(self.max_diopter))
         return (np.float32(1.0) / inv_d).astype(np.float32, copy=False)
+
+    def oriented_working_resolution(self, width: int, height: int) -> tuple[int, int]:
+        """Return `(working_width, working_height)` oriented to match `width x height`."""
+        base_w, base_h = int(self.working_resolution[0]), int(self.working_resolution[1])
+        if width <= 0 or height <= 0 or base_w <= 0 or base_h <= 0:
+            return (base_w, base_h)
+        if (height > width) != (base_h > base_w):
+            return (base_h, base_w)
+        return (base_w, base_h)
+
+    def calibrated_diopter_range(self) -> tuple[float, float] | None:
+        """Mirror Swift `CalibrationLUT.calibratedDiopterRange` validity and coverage."""
+        if not (
+            np.isfinite(self.u_min)
+            and np.isfinite(self.u_max)
+            and 0.0 <= self.u_min < self.u_max <= 1.0
+            and np.isfinite(self.a)
+            and np.isfinite(self.b)
+            and np.isfinite(self.c)
+        ):
+            return None
+
+        deriv_min = self.a + 2.0 * self.c * self.u_min
+        deriv_max = self.a + 2.0 * self.c * self.u_max
+        if not (
+            np.isfinite(deriv_min)
+            and np.isfinite(deriv_max)
+            and abs(deriv_min) > 1e-10
+            and abs(deriv_max) > 1e-10
+            and (deriv_min < 0.0) == (deriv_max < 0.0)
+        ):
+            return None
+
+        inv_d_min = self.a * self.u_min + self.b + self.c * self.u_min * self.u_min
+        inv_d_max = self.a * self.u_max + self.b + self.c * self.u_max * self.u_max
+        lo_d = max(self.min_diopter, min(inv_d_min, inv_d_max))
+        hi_d = min(self.max_diopter, max(inv_d_min, inv_d_max))
+        if not (np.isfinite(lo_d) and np.isfinite(hi_d) and lo_d > 0.0 and lo_d < hi_d):
+            return None
+        return (float(lo_d), float(hi_d))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -197,29 +243,86 @@ def sample_paired_calibration_pixels(
         registered.working_height,
     )
 
-    mask = (
+    base_mask = (
         (lc >= sc.min_lidar_confidence)
         & np.isfinite(ld)
         & (ld >= sc.min_depth_m)
         & (ld <= sc.max_depth_m)
         & (~cost_volume.is_boundary_peak)
-        & (cost_volume.confidence_map >= np.float32(sc.min_dff_confidence))
     )
+    if registered.lens_positions.size >= 3 and sc.boundary_u_margin > 0.0:
+        u_lo = float(np.min(registered.lens_positions))
+        u_hi = float(np.max(registered.lens_positions))
+        margin = min(float(sc.boundary_u_margin), 0.01 * max(u_hi - u_lo, 0.0))
+        if margin > 0.0:
+            base_mask = base_mask & (
+                (cost_volume.lens_position_map > np.float32(u_lo + margin))
+                & (cost_volume.lens_position_map < np.float32(u_hi - margin))
+            )
 
-    # Relax DfF confidence slightly only if strict threshold yielded very few samples
+    mask = base_mask & (cost_volume.confidence_map >= np.float32(sc.min_dff_confidence))
+
+    # Relax DfF confidence slightly only if strict threshold yielded very few samples,
+    # keeping a >= 0.25 floor so flat-wall noise does not flood calibration.
     if int(np.sum(mask)) < 200:
-        mask = (
-            (lc >= sc.min_lidar_confidence)
-            & np.isfinite(ld)
-            & (ld >= sc.min_depth_m)
-            & (ld <= sc.max_depth_m)
-            & (~cost_volume.is_boundary_peak)
-            & (cost_volume.confidence_map >= 0.15)
-        )
+        fallback_conf = min(float(sc.min_dff_confidence), 0.25)
+        mask = base_mask & (cost_volume.confidence_map >= np.float32(fallback_conf))
 
     u_vals = cost_volume.lens_position_map[mask].astype(np.float64)
     inv_d = (1.0 / ld[mask]).astype(np.float64)
     return u_vals, inv_d
+
+
+def filter_calibration_outliers(
+    u: np.ndarray,
+    inv_d: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Reject extreme flat-wall / boundary-peak outliers via an initial Huber forward fit."""
+    if u.size < 20:
+        return u, inv_d
+    huber_init = HuberRegressor().fit(inv_d[:, None], u)
+    alpha = float(huber_init.coef_[0])
+    beta = float(huber_init.intercept_)
+    if abs(alpha) < 1e-6 or alpha >= 0.0:
+        return u, inv_d
+
+    res_u = np.abs(u - (alpha * inv_d + beta))
+    mad_u = float(np.median(res_u)) * 1.4826
+    a_init = 1.0 / alpha
+    b_init = -beta / alpha
+    res_d = np.abs(inv_d - (a_init * u + b_init))
+    mad_d = float(np.median(res_d)) * 1.4826
+
+    inliers = (res_u <= max(0.05, 4.0 * mad_u)) & (res_d <= max(0.60, 4.0 * mad_d))
+    if int(np.sum(inliers)) >= max(20, int(0.5 * u.size)):
+        return u[inliers], inv_d[inliers]
+    return u, inv_d
+
+
+def is_valid_monotonic_quadratic(
+    a: float,
+    b: float,
+    c: float,
+    *,
+    u_min: float = 0.0,
+    u_max: float = 1.0,
+    min_diopter: float = 0.2,
+    max_diopter: float = 4.0,
+) -> bool:
+    """Return True iff `a*u + b + c*u^2` is strictly decreasing across `[u_min, u_max]` with valid diopter range."""
+    if not (np.isfinite(a) and np.isfinite(b) and np.isfinite(c)):
+        return False
+    if not (np.isfinite(u_min) and np.isfinite(u_max) and 0.0 <= u_min < u_max <= 1.0):
+        return False
+    deriv_min = a + 2.0 * c * u_min
+    deriv_max = a + 2.0 * c * u_max
+    if not (deriv_min < -1e-10 and deriv_max < -1e-10):
+        return False
+    inv_d_min = a * u_min + b + c * u_min * u_min
+    inv_d_max = a * u_max + b + c * u_max * u_max
+    lo_d = max(min_diopter, min(inv_d_min, inv_d_max))
+    hi_d = min(max_diopter, max(inv_d_min, inv_d_max))
+    return bool(np.isfinite(lo_d) and np.isfinite(hi_d) and lo_d > 0.0 and lo_d < hi_d)
 
 
 def _balance_samples_by_diopter(
@@ -279,7 +382,8 @@ def fit_calibration_lut(
     reg_config: RegistrationConfig | None = None,
     cv_config: CostVolumeConfig | None = None,
     sample_config: CalibrationSamplingConfig | None = None,
-    use_quadratic_if_better: bool = False,
+    use_quadratic_if_better: bool = True,
+    focus_scale: int = 2,
 ) -> CalibrationLUT:
     """Fit a robust 1/d calibration curve across one or more Scene Bundle v1 captures."""
     if not bundles:
@@ -301,8 +405,10 @@ def fit_calibration_lut(
     scene_ids: list[str] = []
 
     for bundle in loaded_bundles:
-        reg = register_focal_stack(bundle, rc)
-        cv_res = build_focus_cost_volume(reg, cc)
+        bundle_rc = rc.oriented_for(bundle.rgb_width, bundle.rgb_height)
+        reg = register_focal_stack(bundle, bundle_rc)
+        raw_vol = compute_hires_raw_volume(bundle, reg, cc, focus_scale=focus_scale)
+        cv_res = build_focus_cost_volume(reg, cc, raw_volume=raw_vol)
         u_s, v_s = sample_paired_calibration_pixels(bundle, reg, cv_res, sc)
         if u_s.size > 0:
             u_list.append(u_s)
@@ -323,17 +429,18 @@ def fit_calibration_lut(
         max_per_bin=sc.max_samples_per_bin,
         seed=sc.random_seed,
     )
+    u_fit, v_fit = filter_calibration_outliers(u_bal, v_bal)
 
     # Fit forward model u = alpha * (1/d) + beta so noisy DfF peaks on u don't attenuate slope
-    v_col = v_bal[:, None]
-    huber_fwd = HuberRegressor().fit(v_col, u_bal)
+    v_col = v_fit[:, None]
+    huber_fwd = HuberRegressor().fit(v_col, u_fit)
     huber_alpha = float(huber_fwd.coef_[0])
     huber_beta = float(huber_fwd.intercept_)
 
     ransac_fwd = RANSACRegressor(
         residual_threshold=sc.ransac_residual_u,
         random_state=sc.random_seed,
-    ).fit(v_col, u_bal)
+    ).fit(v_col, u_fit)
     ransac_alpha = float(ransac_fwd.estimator_.coef_[0])
     ransac_beta = float(ransac_fwd.estimator_.intercept_)
 
@@ -351,10 +458,10 @@ def fit_calibration_lut(
     max_diopter = 1.0 / sc.min_depth_m
 
     huber_metrics = compute_fit_metrics(
-        u_bal, v_bal, a_huber, b_huber, 0.0, min_diopter, max_diopter
+        u_fit, v_fit, a_huber, b_huber, 0.0, min_diopter, max_diopter
     )
     ransac_metrics = compute_fit_metrics(
-        u_bal, v_bal, a_ransac, b_ransac, 0.0, min_diopter, max_diopter
+        u_fit, v_fit, a_ransac, b_ransac, 0.0, min_diopter, max_diopter
     )
 
     # Physical constraint: higher lensPosition corresponds to farther focus -> smaller 1/d (a < 0)
@@ -368,34 +475,58 @@ def fit_calibration_lut(
         sel_metrics = huber_metrics
 
     # Optional regularized quadratic comparison on 1/d vs u (only adopted if requested and physically monotonic)
-    quad_X = np.column_stack([u_bal, u_bal * u_bal])
-    quad_reg = Ridge(alpha=1e-2).fit(quad_X, v_bal)
-    qa = float(quad_reg.coef_[0])
-    qc = float(quad_reg.coef_[1])
-    qb = float(quad_reg.intercept_)
-    quad_metrics = compute_fit_metrics(u_bal, v_bal, qa, qb, qc, min_diopter, max_diopter)
+    quad_X = np.column_stack([u_fit, u_fit * u_fit])
+
+    def _fit_quad(reg_alpha: float) -> tuple[float, float, float, dict[str, float], str]:
+        try:
+            q_reg = HuberRegressor(alpha=reg_alpha, max_iter=1000).fit(quad_X, v_fit)
+            q_name = "huber_quadratic"
+        except Exception:
+            q_reg = Ridge(alpha=reg_alpha).fit(quad_X, v_fit)
+            q_name = "ridge_quadratic"
+        ca = float(q_reg.coef_[0])
+        cc_coef = float(q_reg.coef_[1])
+        cb = float(q_reg.intercept_)
+        qm = compute_fit_metrics(u_fit, v_fit, ca, cb, cc_coef, min_diopter, max_diopter)
+        return ca, cb, cc_coef, qm, q_name
+
+    qa, qb, qc, quad_metrics, quad_name = _fit_quad(1e-2)
+    quad_valid = is_valid_monotonic_quadratic(
+        qa, qb, qc, u_min=0.0, u_max=1.0, min_diopter=min_diopter, max_diopter=max_diopter
+    )
 
     model_type = "affine_inv_depth"
-    if use_quadratic_if_better and quad_metrics["rmse_diopter"] < sel_metrics["rmse_diopter"] * 0.90:
-        # Verify monotonicity across observed u range
-        u_grid = np.linspace(float(np.min(u_bal)), float(np.max(u_bal)), 50)
-        deriv = qa + 2.0 * qc * u_grid
-        if np.all(deriv < 0):
-            model_type = "quadratic_inv_depth"
-            a_sel, b_sel, c_sel = qa, qb, qc
-            sel_metrics = quad_metrics
-            chosen_method = "ridge_quadratic"
+    if use_quadratic_if_better:
+        for reg_alpha in (1e-2, 5e-2, 2e-1, 1.0):
+            ca, cb, cc_coef, qm, q_name = (
+                (qa, qb, qc, quad_metrics, quad_name) if reg_alpha == 1e-2 else _fit_quad(reg_alpha)
+            )
+            if (
+                qm["rmse_diopter"] < sel_metrics["rmse_diopter"] * 0.90
+                and is_valid_monotonic_quadratic(
+                    ca, cb, cc_coef, u_min=0.0, u_max=1.0, min_diopter=min_diopter, max_diopter=max_diopter
+                )
+            ):
+                model_type = "quadratic_inv_depth"
+                a_sel, b_sel, c_sel = ca, cb, cc_coef
+                sel_metrics = qm
+                chosen_method = q_name
+                qa, qb, qc, quad_metrics = ca, cb, cc_coef, qm
+                quad_valid = True
+                break
 
     ref_bundle = loaded_bundles[0]
     diagnostics: dict[str, Any] = {
         "method": chosen_method,
         "sample_count_raw": int(u_all.size),
         "sample_count_balanced": int(u_bal.size),
+        "sample_count_filtered": int(u_fit.size),
         "scenes_used": scene_ids,
         "r2_diopter": sel_metrics["r2_diopter"],
         "rmse_diopter": sel_metrics["rmse_diopter"],
         "rmse_meters": sel_metrics["rmse_meters"],
         "abs_rel": sel_metrics["abs_rel"],
+        "quadratic_monotonic_full_domain": bool(quad_valid),
         "huber_affine": {"a": a_huber, "b": b_huber, **huber_metrics},
         "ransac_affine": {"a": a_ransac, "b": b_ransac, **ransac_metrics},
         "quadratic_comparison": {"a": qa, "b": qb, "c": qc, **quad_metrics},

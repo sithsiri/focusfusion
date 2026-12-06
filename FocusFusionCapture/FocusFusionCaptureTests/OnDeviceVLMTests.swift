@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import UIKit
 import XCTest
@@ -546,6 +547,310 @@ final class OnDeviceVLMTests: XCTestCase {
 
         let reloadedLog = try XCTUnwrap(VLMRunLogStore.load(from: dir))
         XCTAssertEqual(reloadedLog, finalLog)
+    }
+
+    // MARK: - OpenSpec 08: Live Depth Resampling, Preset Resolution, Lineage & VQA Rerun
+
+    func testPreferLiveBundleDepthsOverridesStaleSoMMarkerDepth() throws {
+        let dir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try writeTestSceneBundle(to: dir, dffDepthMeters: 0.80, lidarDepthMeters: 0.82)
+
+        let staleMarkers = [
+            SoMMarker(id: 1, normalizedXY: [0.5, 0.5], patchRadius: 6, dffDepthM: 0.80, lidarDepthM: 0.82)
+        ]
+
+        // Simulate DfF rerun overwriting dff_depth.bin with 2.45m.
+        try DffDepthBinary.write(
+            depthMeters: [Float](repeating: 2.45, count: 80 * 60),
+            width: 80,
+            height: 60,
+            to: dir.appendingPathComponent("dff_depth.bin")
+        )
+
+        let liveBundle = try SceneBundleV1Reader.load(bundleURL: dir)
+
+        let preserved = try DepthPromptFormatter.format(
+            bundle: liveBundle,
+            markers: staleMarkers,
+            question: "How far is [1]?",
+            condition: .metricPrompt,
+            depthSource: .dff,
+            supportsMultipleImages: false,
+            preferLiveBundleDepths: false
+        )
+        XCTAssertEqual(preserved.metricSummary, "[1]: 0.80m")
+
+        let resampled = try DepthPromptFormatter.format(
+            bundle: liveBundle,
+            markers: staleMarkers,
+            question: "How far is [1]?",
+            condition: .metricPrompt,
+            depthSource: .dff,
+            supportsMultipleImages: false,
+            preferLiveBundleDepths: true
+        )
+        XCTAssertEqual(resampled.metricSummary, "[1]: 2.45m")
+    }
+
+    func testVLMModelPresetReverseLookupAndRunnerFactory() {
+        for preset in VLMModelPreset.allCases {
+            XCTAssertEqual(VLMModelPreset.preset(forModelId: preset.huggingFaceId), preset)
+            XCTAssertEqual(VLMModelPreset.preset(forModelId: preset.huggingFaceId.lowercased()), preset)
+            XCTAssertEqual(VLMModelPreset.preset(forModelId: preset.rawValue), preset)
+
+            let runner = VLMRunnerFactory.makeRunner(forModelId: preset.huggingFaceId)
+            XCTAssertEqual(runner.modelId, preset.huggingFaceId)
+        }
+
+        XCTAssertNil(VLMModelPreset.preset(forModelId: "custom/FastVLM-test-4bit"))
+        let customFast = VLMRunnerFactory.makeRunner(forModelId: "custom/FastVLM-test-4bit")
+        XCTAssertEqual(customFast.modelId, "custom/FastVLM-test-4bit")
+        XCTAssertTrue(customFast is MLXFastVLMRunner)
+
+        let customSmol = VLMRunnerFactory.makeRunner(forModelId: "custom/SmolVLM2-test-4bit")
+        XCTAssertEqual(customSmol.modelId, "custom/SmolVLM2-test-4bit")
+        XCTAssertTrue(customSmol is MLXSmolVLM2Runner)
+    }
+
+    func testLegacyVLMRunLogDecodingWithoutLineageFields() throws {
+        let legacyJSON = """
+        {
+          "schema_version": "1.0",
+          "scene_id": "scene_legacy_01",
+          "updated_at_iso8601": "2026-12-05T10:00:00.000Z",
+          "runs": [
+            {
+              "run_id": "legacy-run-123",
+              "timestamp_iso8601": "2026-12-05T10:00:00.000Z",
+              "scene_id": "scene_legacy_01",
+              "model_id": "ekryski/FastVLM-0.5B-4bit",
+              "condition": "metric_prompt",
+              "depth_source": "dff",
+              "question": "Distance to [1]?",
+              "formatted_prompt": "Depths (DfF): [1]: 1.20m\\nQuestion: Distance to [1]?",
+              "metric_summary": "[1]: 1.20m",
+              "is_composite_image": false,
+              "status": "completed",
+              "error_message": null,
+              "response_text": "[1] is about 1.2m away.",
+              "ttft_ms": 50.0,
+              "decode_tok_per_sec": 25.0,
+              "total_latency_ms": 420.0,
+              "prompt_tokens": 48,
+              "generated_tokens": 10,
+              "start_phys_footprint_mb": 200.0,
+              "peak_phys_footprint_mb": 900.0,
+              "end_phys_footprint_mb": 240.0,
+              "start_available_memory_mb": 2600.0,
+              "min_available_memory_mb": 1900.0,
+              "end_available_memory_mb": 2500.0,
+              "thermal_state_start": "nominal",
+              "thermal_state_peak": "nominal",
+              "thermal_state_end": "nominal",
+              "provenance": "device_measured"
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(OnDeviceVLMRunLog.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.runs.count, 1)
+        let rec = decoded.runs[0]
+        XCTAssertEqual(rec.runId, "legacy-run-123")
+        XCTAssertNil(rec.maxTokens)
+        XCTAssertNil(rec.parentRunId)
+        XCTAssertNil(rec.dffRunTimestampIso8601)
+    }
+
+    @MainActor
+    func testVQAWorkflowCoordinatorRerunPreservesMemoryHandoffFreshDepthAndRawImmutability() async throws {
+        let dir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try writeTestSceneBundle(to: dir, dffDepthMeters: 1.95, lidarDepthMeters: 1.92)
+        let framesDir = dir.appendingPathComponent("rgb_frames", isDirectory: true)
+        try FileManager.default.createDirectory(at: framesDir, withIntermediateDirectories: true)
+        let frameRGB = try makeSolidCGImage(width: 80, height: 60, r: 90, g: 90, b: 90)
+        try savePNG(frameRGB, to: framesDir.appendingPathComponent("frame_000.png"))
+
+        let rawHashesBefore = try rawBundleHashes(in: dir)
+
+        let lut = CalibrationLUT(
+            schemaVersion: "1.0",
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2",
+            cameraPosition: "back_wide",
+            focusOperator: "modified_laplacian",
+            filterMode: "guided",
+            workingResolution: [80, 60],
+            modelType: "affine_inv_depth",
+            coefficients: .init(a: -15.7034, b: 13.0861, c: 0.0),
+            domain: .init(uMin: 0, uMax: 1, minDepthM: 0.25, maxDepthM: 5.0, minDiopter: 0.2, maxDiopter: 4.0),
+            breathingPrior: .init(slope: -0.082, intercept: 1.058),
+            createdAtIso8601: "2026-12-06T08:00:00.000Z"
+        )
+        let dffMeta = DffRunMetadata(
+            schemaVersion: "1.0",
+            sceneId: "scene_vqa_5cond",
+            timestampIso8601: "2026-12-06T09:15:00.000Z",
+            calibrationSource: "user_override",
+            lutFingerprint: lut.fingerprint,
+            outputWidth: 80,
+            outputHeight: 60,
+            workingWidth: 80,
+            workingHeight: 60,
+            latencyMs: 85.0,
+            registrationMs: 12.0,
+            metalComputeMs: 70.0,
+            medianConfidence: 0.80,
+            fallbackFrameCount: 0,
+            memorySnapshot: MemorySnapshot(prePipelineBytes: 100, peakDuringDffBytes: 200, postTeardownBytes: 110),
+            lidarMetrics: nil
+        )
+        try DffRunMetadataStore.save(dffMeta, to: dir)
+
+        let staleMarkers = [
+            SoMMarker(id: 1, normalizedXY: [0.5, 0.5], patchRadius: 6, dffDepthM: 0.50, lidarDepthM: 1.92)
+        ]
+
+        let seedRecord = OnDeviceVLMRunRecord(
+            runId: "seed-run-001",
+            timestampIso8601: "2026-12-06T07:00:00.000Z",
+            sceneId: "scene_vqa_5cond",
+            modelId: VLMModelPreset.fastVLM1_5B.huggingFaceId,
+            condition: .metricPrompt,
+            depthSource: .dff,
+            question: "How far is [1]?",
+            formattedPrompt: "Depths (DfF): [1]: 0.50m\nQuestion: How far is [1]?",
+            metricSummary: "[1]: 0.50m",
+            isCompositeImage: false,
+            status: .completed,
+            errorMessage: nil,
+            responseText: "[1] is 0.50m.",
+            ttftMs: 40.0,
+            decodeTokPerSec: 20.0,
+            totalLatencyMs: 300.0,
+            promptTokens: 40,
+            generatedTokens: 8,
+            startPhysFootprintMB: 200.0,
+            peakPhysFootprintMB: 850.0,
+            endPhysFootprintMB: 220.0,
+            startAvailableMemoryMB: 2600.0,
+            minAvailableMemoryMB: 2000.0,
+            endAvailableMemoryMB: 2500.0,
+            thermalStateStart: .nominal,
+            thermalStatePeak: .nominal,
+            thermalStateEnd: .nominal,
+            provenance: "simulator",
+            maxTokens: 96,
+            parentRunId: nil,
+            dffRunTimestampIso8601: nil
+        )
+        try VLMRunLogStore.append(seedRecord, to: dir)
+
+        let releaser = MockCaptureReleaser(initiallyReleased: false)
+        let okSampler = MockSystemSampler(
+            memory: ProcessMemoryReading(physFootprintBytes: 200 * 1024 * 1024, availableMemoryBytes: 2800 * 1024 * 1024),
+            thermal: .nominal
+        )
+        let runner = MockVLMRunner(behavior: .succeed("[1] is 1.95m."))
+        let coordinator = VQAWorkflowCoordinator(bundleURL: dir, resourceReleaser: releaser)
+
+        coordinator.rerun(
+            record: seedRecord,
+            markers: staleMarkers,
+            runnerOverride: runner,
+            sampler: okSampler
+        )
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while coordinator.isRunning && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(coordinator.isRunning)
+        XCTAssertTrue(releaser.releaseCalled)
+        XCTAssertTrue(releaser.areCaptureAndDffBuffersReleased)
+        XCTAssertEqual(runner.loadCount, 1)
+        XCTAssertEqual(runner.unloadCount, 1)
+
+        let log = try XCTUnwrap(VLMRunLogStore.load(from: dir))
+        XCTAssertEqual(log.runs.count, 2)
+        let rerun = log.runs[1]
+        XCTAssertEqual(rerun.parentRunId, "seed-run-001")
+        XCTAssertEqual(rerun.maxTokens, 96)
+        XCTAssertEqual(rerun.dffRunTimestampIso8601, "2026-12-06T09:15:00.000Z")
+        XCTAssertEqual(rerun.metricSummary, "[1]: 1.95m")
+        XCTAssertEqual(rerun.condition, .metricPrompt)
+        XCTAssertEqual(rerun.depthSource, .dff)
+
+        let rawHashesAfter = try rawBundleHashes(in: dir)
+        XCTAssertEqual(rawHashesAfter, rawHashesBefore)
+    }
+
+    private func writeTestSceneBundle(to dir: URL, dffDepthMeters: Float, lidarDepthMeters: Float) throws {
+        let rgb = try makeSolidCGImage(width: 80, height: 60, r: 100, g: 100, b: 100)
+        try savePNG(rgb, to: dir.appendingPathComponent("rgb_reference.png"))
+
+        let meta = SceneBundleMetadata(
+            schemaVersion: "1.0",
+            sceneId: "scene_vqa_5cond",
+            createdAtIso8601: "2026-12-04T18:00:00.000Z",
+            device: DeviceMetadata(model: "iPhone 13 Pro", machineId: "iPhone14,2", osVersion: "27.2", ramBytes: 6_000_000_000),
+            probe: ProbeMetadata(lidarDeviceSupportsLockedFocus: true, lidarLensPositionMoved: true, concurrentDepthActive: true, notes: "test"),
+            captureMode: .singleSession,
+            handoffDurationMs: nil,
+            intrinsics: IntrinsicsPairMetadata(
+                rgb: CameraIntrinsicsMetadata(width: 80, height: 60, matrix3x3RowMajor: [80, 0, 40, 0, 80, 30, 0, 0, 1], referenceDimensions: [80, 60]),
+                lidar: CameraIntrinsicsMetadata(width: 40, height: 30, matrix3x3RowMajor: [40, 0, 20, 0, 40, 15, 0, 0, 1], referenceDimensions: [40, 30])
+            ),
+            lockedExposure: LockedExposureMetadata(durationSeconds: 0.016, iso: 100),
+            lockedWhiteBalance: LockedWhiteBalanceMetadata(redGain: 1.2, greenGain: 1.0, blueGain: 1.4),
+            focalSweep: FocalSweepMetadata(frameCount: 0, diopterRange: [4.0, 0.2], frames: []),
+            lidar: LidarMetadata(
+                depthFile: "lidar_depth.bin",
+                confidenceFile: "lidar_confidence.bin",
+                referenceRgbFile: "rgb_reference.png",
+                width: 40,
+                height: 30,
+                depthDtype: "float32_le",
+                depthUnit: "meters",
+                confidenceDtype: "uint8",
+                confidenceValues: [0, 1, 2],
+                confidenceSource: .depthDataQualityMapped,
+                depthQuality: "high",
+                depthAccuracy: "absolute",
+                isFiltered: false,
+                timestampNs: 1_000
+            )
+        )
+        let metaData = try JSONEncoder().encode(meta)
+        try metaData.write(to: dir.appendingPathComponent("metadata.json"), options: .atomic)
+        try DffDepthBinary.write(depthMeters: [Float](repeating: dffDepthMeters, count: 80 * 60), width: 80, height: 60, to: dir.appendingPathComponent("dff_depth.bin"))
+        try DffDepthBinary.write(depthMeters: [Float](repeating: lidarDepthMeters, count: 40 * 30), width: 40, height: 30, to: dir.appendingPathComponent("lidar_depth.bin"))
+        try Data([UInt8](repeating: 2, count: 40 * 30)).write(to: dir.appendingPathComponent("lidar_confidence.bin"), options: .atomic)
+    }
+
+    private func rawBundleHashes(in bundleURL: URL) throws -> [String: String] {
+        let fm = FileManager.default
+        var hashes: [String: String] = [:]
+        for rel in ["metadata.json", "rgb_reference.png", "lidar_depth.bin", "lidar_confidence.bin"] {
+            let fileURL = bundleURL.appendingPathComponent(rel)
+            if fm.fileExists(atPath: fileURL.path) {
+                let data = try Data(contentsOf: fileURL)
+                hashes[rel] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        let framesDir = bundleURL.appendingPathComponent("rgb_frames", isDirectory: true)
+        if fm.fileExists(atPath: framesDir.path) {
+            let items = try fm.contentsOfDirectory(at: framesDir, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for item in items {
+                let data = try Data(contentsOf: item)
+                hashes["rgb_frames/\(item.lastPathComponent)"] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        return hashes
     }
 
 #if ONDEVICE_VLM_SMOKE

@@ -11,11 +11,14 @@ struct VQAEvaluationView: View {
     @State private var previewPrompt: String = ""
     @State private var previewError: String?
     @State private var sharingRunLogURL: URL?
+    @State private var pinnedBaselineRunId: String?
+    @State private var didNotifyDismiss = false
     @Environment(\.dismiss) private var dismiss
 
     let bundleURL: URL
     let sceneId: String
     let markers: [SoMMarker]
+    let onDismissResumeCapture: (() -> Void)?
 
     private let quickQuestions = [
         "Which marked object is closer to the camera, [1] or [2], and roughly how far away is each in meters?",
@@ -28,11 +31,13 @@ struct VQAEvaluationView: View {
         bundleURL: URL,
         sceneId: String,
         markers: [SoMMarker],
-        resourceReleaser: any CaptureBufferReleasing
+        resourceReleaser: any CaptureBufferReleasing,
+        onDismissResumeCapture: (() -> Void)? = nil
     ) {
         self.bundleURL = bundleURL
         self.sceneId = sceneId
         self.markers = markers
+        self.onDismissResumeCapture = onDismissResumeCapture
         _workflow = StateObject(
             wrappedValue: VQAWorkflowCoordinator(
                 bundleURL: bundleURL,
@@ -82,6 +87,7 @@ struct VQAEvaluationView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
                         workflow.cancel()
+                        notifyDismissIfNeeded()
                         dismiss()
                     }
                 }
@@ -89,6 +95,10 @@ struct VQAEvaluationView: View {
             .onAppear {
                 refreshFormattedPreview()
                 workflow.refreshRunHistory()
+            }
+            .onDisappear {
+                workflow.cancel()
+                notifyDismissIfNeeded()
             }
             .onChange(of: selectedConditionPair) { _ in
                 refreshFormattedPreview()
@@ -268,20 +278,38 @@ struct VQAEvaluationView: View {
 
     private var historyCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Saved Runs in ondevice_vlm_runs.json (\(workflow.runRecords.count))")
-                .font(.caption.weight(.semibold))
+            HStack {
+                Text("Saved Runs in ondevice_vlm_runs.json (\(workflow.runRecords.count))")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if pinnedBaselineRunId != nil {
+                    Button("Clear Baseline") {
+                        pinnedBaselineRunId = nil
+                    }
+                    .font(.caption2)
+                }
+            }
 
             if workflow.runRecords.isEmpty {
                 Text("No on-device VLM runs logged for this Scene Bundle yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(workflow.runRecords) { rec in
-                    VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(workflow.runRecords.enumerated()), id: \.element.id) { idx, rec in
+                    let comparisonBaseline = resolveComparisonBaseline(for: rec, at: idx)
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("\(rec.condition.rawValue) / \(rec.depthSource.rawValue)")
                                 .font(.caption.monospaced().weight(.bold))
                             Spacer()
+                            if let parentId = rec.parentRunId {
+                                Text("rerun:\(String(parentId.prefix(6)))")
+                                    .font(.caption2.monospaced())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(.blue.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(.blue)
+                            }
                             Text(rec.status.rawValue)
                                 .font(.caption2.monospaced())
                                 .padding(.horizontal, 6)
@@ -293,6 +321,18 @@ struct VQAEvaluationView: View {
                         Text(rec.modelId)
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
+
+                        if let dffTs = rec.dffRunTimestampIso8601 {
+                            Text("DfF: \(dffTs)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let summary = rec.metricSummary, !summary.isEmpty {
+                            Text("Metrics: \(summary)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.teal)
+                        }
 
                         Text(
                             String(
@@ -317,6 +357,10 @@ struct VQAEvaluationView: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
 
+                        if let baseline = comparisonBaseline {
+                            comparisonSummaryView(current: rec, baseline: baseline)
+                        }
+
                         if !rec.responseText.isEmpty {
                             Text(rec.responseText)
                                 .font(.caption)
@@ -327,14 +371,135 @@ struct VQAEvaluationView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.red)
                         }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                applyConfig(from: rec)
+                                workflow.rerun(record: rec, markers: markers)
+                            } label: {
+                                Label("Rerun", systemImage: "arrow.clockwise")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(workflow.isRunning)
+
+                            Button("Load Config") {
+                                applyConfig(from: rec)
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(workflow.isRunning)
+
+                            Button(pinnedBaselineRunId == rec.runId ? "Baseline ✓" : "Compare") {
+                                pinnedBaselineRunId = (pinnedBaselineRunId == rec.runId) ? nil : rec.runId
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.bordered)
+                            .tint(pinnedBaselineRunId == rec.runId ? .orange : .secondary)
+                            .controlSize(.mini)
+                        }
+                        .padding(.top, 2)
                     }
                     .padding(10)
                     .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(
+                                pinnedBaselineRunId == rec.runId ? Color.orange.opacity(0.6) : Color.clear,
+                                lineWidth: 1.5
+                            )
+                    )
                 }
             }
         }
         .padding(12)
         .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func applyConfig(from rec: OnDeviceVLMRunRecord) {
+        if let preset = VLMModelPreset.preset(forModelId: rec.modelId) {
+            selectedPreset = preset
+        }
+        selectedConditionPair = EvaluationConditionPair(
+            condition: rec.condition,
+            depthSource: rec.depthSource
+        )
+        questionText = rec.question
+        if let maxTok = rec.maxTokens, (32...256).contains(maxTok) {
+            maxTokens = maxTok
+        }
+    }
+
+    private func resolveComparisonBaseline(for rec: OnDeviceVLMRunRecord, at index: Int) -> OnDeviceVLMRunRecord? {
+        if let pinnedId = pinnedBaselineRunId {
+            guard pinnedId != rec.runId else { return nil }
+            return workflow.runRecords.first { $0.runId == pinnedId }
+        }
+        if let parentId = rec.parentRunId,
+           let parent = workflow.runRecords.first(where: { $0.runId == parentId }) {
+            return parent
+        }
+        // `runRecords` is newest-first; find the next older run for the same condition & depth source.
+        if index + 1 < workflow.runRecords.count {
+            return workflow.runRecords[(index + 1)...].first {
+                $0.condition == rec.condition && $0.depthSource == rec.depthSource
+            }
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func comparisonSummaryView(current: OnDeviceVLMRunRecord, baseline: OnDeviceVLMRunRecord) -> some View {
+        let label = (current.parentRunId == baseline.runId)
+            ? "vs parent (\(String(baseline.runId.prefix(6))))"
+            : "vs \(String(baseline.runId.prefix(6)))"
+        let ttftDelta: String? = {
+            guard let a = current.ttftMs, let b = baseline.ttftMs else { return nil }
+            return String(format: "TTFT %+.0fms", a - b)
+        }()
+        let tokDelta: String? = {
+            guard let a = current.decodeTokPerSec, let b = baseline.decodeTokPerSec else { return nil }
+            return String(format: "%+.1f tok/s", a - b)
+        }()
+        let latDelta = String(format: "Lat %+.0fms", current.totalLatencyMs - baseline.totalLatencyMs)
+        let ramDelta = String(format: "RAM %+.0fMB", current.peakPhysFootprintMB - baseline.peakPhysFootprintMB)
+        let deltas = [ttftDelta, tokDelta, latDelta, ramDelta].compactMap { $0 }.joined(separator: " | ")
+        let metricsChanged = current.metricSummary != baseline.metricSummary
+        let responseChanged = current.responseText.trimmingCharacters(in: .whitespacesAndNewlines)
+            != baseline.responseText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Diff \(label): \(deltas)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.indigo)
+            HStack(spacing: 8) {
+                Text(responseChanged ? "Response changed" : "Response identical")
+                    .font(.caption2)
+                    .foregroundStyle(responseChanged ? .orange : .green)
+                if metricsChanged {
+                    Text("Metrics updated (was: \(baseline.metricSummary ?? "none"))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.teal)
+                }
+            }
+            if responseChanged && !baseline.responseText.isEmpty {
+                Text("Prior: \(baseline.responseText)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func notifyDismissIfNeeded() {
+        guard !didNotifyDismiss else { return }
+        didNotifyDismiss = true
+        onDismissResumeCapture?()
     }
 
     private func statusTint(_ status: VLMRunStatus) -> Color {
@@ -357,7 +522,8 @@ struct VQAEvaluationView: View {
                 condition: selectedConditionPair.condition,
                 depthSource: selectedConditionPair.depthSource,
                 supportsMultipleImages: false,
-                maxLongEdge: 640
+                maxLongEdge: 640,
+                preferLiveBundleDepths: true
             )
             previewImages = formatted.images.map { UIImage(cgImage: $0) }
             previewPrompt = formatted.promptText

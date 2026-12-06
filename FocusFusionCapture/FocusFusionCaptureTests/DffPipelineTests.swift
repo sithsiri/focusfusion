@@ -1,6 +1,8 @@
 import CoreVideo
+import CryptoKit
 import Foundation
 import Metal
+import simd
 import XCTest
 @testable import FocusFusionCapture
 
@@ -404,6 +406,563 @@ final class DffPipelineTests: XCTestCase {
         )
         XCTAssertEqual(Int(img.size.width), 80)
         XCTAssertEqual(Int(img.size.height), 60)
+    }
+
+    func testPortraitBundleUsesPortraitWorkingAndPreviewDimensions() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal device unavailable in test host")
+        }
+
+        let fm = FileManager.default
+        let tempContainer = fm.temporaryDirectory.appendingPathComponent("ff_portrait_\(UUID().uuidString)", isDirectory: true)
+        let docsRoot = tempContainer.appendingPathComponent("Documents", isDirectory: true)
+        let stagingRoot = tempContainer.appendingPathComponent("Staging", isDirectory: true)
+        try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempContainer) }
+
+        let rgbW = 48
+        let rgbH = 64
+        let lidW = 12
+        let lidH = 16
+        let lut = makeTestCalibration() // workingResolution = [64, 48] landscape
+        let steps = try DiopterSchedule.build(frameCount: 10, nearDiopter: 4.0, farDiopter: 0.2, calibration: lut)
+        let wb = LockedWhiteBalanceMetadata(redGain: 1.5, greenGain: 1.0, blueGain: 1.8)
+        let exp = LockedExposureMetadata(durationSeconds: 0.016, iso: 100)
+        let intr = simd_float3x3(columns: (
+            SIMD3<Float>(60, 0, 0),
+            SIMD3<Float>(0, 60, 0),
+            SIMD3<Float>(24, 32, 1)
+        ))
+
+        let frames: [CapturedRGBFrame] = try steps.map { step in
+            let pb = try makePatternBGRAPixelBuffer(width: rgbW, height: rgbH, shiftX: 0, shiftY: 0, lowTexture: false)
+            return CapturedRGBFrame(
+                frameIndex: step.frameIndex,
+                lensPosition: step.lensPosition,
+                actualLensPosition: step.lensPosition,
+                targetDiopter: step.targetDiopter,
+                timestampNs: Int64(1_000_000_000 + step.frameIndex * 30_000_000),
+                exposureDurationSeconds: exp.durationSeconds,
+                iso: exp.iso,
+                whiteBalanceGains: wb,
+                pixelBuffer: pb,
+                intrinsics: intr
+            )
+        }
+
+        let depthCount = lidW * lidH
+        var depthData = Data(count: depthCount * 4)
+        depthData.withUnsafeMutableBytes { raw in
+            let dst = raw.assumingMemoryBound(to: UInt32.self)
+            for i in 0..<depthCount {
+                dst[i] = Float32(1.0).bitPattern.littleEndian
+            }
+        }
+        let confData = Data(repeating: 2, count: depthCount)
+        let refPB = try makePatternBGRAPixelBuffer(width: rgbW, height: rgbH, shiftX: 0, shiftY: 0, lowTexture: false)
+
+        let lidarSnap = CapturedLidarSnapshot(
+            depthData: depthData,
+            confidenceData: confData,
+            width: lidW,
+            height: lidH,
+            confidenceSource: .depthDataQualityMapped,
+            depthQuality: "high",
+            depthAccuracy: "absolute",
+            isFiltered: false,
+            timestampNs: 2_000_000_000,
+            lidarIntrinsics: intr,
+            lidarReferenceDimensions: [rgbW, rgbH],
+            referencePixelBuffer: refPB,
+            referenceTimestampNs: 1_990_000_000,
+            referenceIntrinsics: intr
+        )
+
+        let input = SceneBundleWriteInput(
+            sceneId: "scene_20261205_190000_port01",
+            createdAt: Date(),
+            device: DeviceMetadata(model: "iPhone 13 Pro", machineId: "iPhone14,2", osVersion: "17.0", ramBytes: 6_000_000_000),
+            probe: ProbeMetadata(lidarDeviceSupportsLockedFocus: true, lidarLensPositionMoved: true, concurrentDepthActive: true, notes: "portrait"),
+            captureMode: .singleSession,
+            handoffDurationMs: nil,
+            diopterRange: [4.0, 0.2],
+            lockedExposure: exp,
+            lockedWhiteBalance: wb,
+            frames: frames,
+            lidarSnapshot: lidarSnap
+        )
+
+        let saved = try SceneBundleWriter.writeBundle(input, destinationRoot: docsRoot, temporaryRoot: stagingRoot)
+        let pipeline = try MetalDffPipeline()
+        var cfg = DffRuntimeConfig()
+        cfg.guidedRadius = 4
+        cfg.refinementRadius = 4
+        let res = try pipeline.processSceneBundle(at: saved.url, lut: lut, config: cfg)
+
+        // Landscape LUT [64, 48] must orient to [48, 64] for portrait RGB.
+        XCTAssertEqual(res.workingWidth, 48)
+        XCTAssertEqual(res.workingHeight, 64)
+        XCTAssertEqual(res.outputWidth, rgbW)
+        XCTAssertEqual(res.outputHeight, rgbH)
+
+        let preview = try DepthMetricsAndPreview.buildPreviewPackage(bundleURL: saved.url, reconstructionResult: res)
+        XCTAssertEqual(Int(preview.dffColorImage.size.width), 240)
+        XCTAssertEqual(Int(preview.dffColorImage.size.height), 320)
+        XCTAssertEqual(Int(preview.lidarColorImage.size.width), 240)
+        XCTAssertEqual(Int(preview.lidarColorImage.size.height), 320)
+    }
+
+    // MARK: - Calibration Fitting & Peak Extraction Tests
+
+    func testFocusBreathingModelRegression() {
+        let lens: [Float] = [0.60, 0.70, 0.80, 0.90, 0.95]
+        let trueSlope: Float = -0.075
+        let trueIntercept: Float = 1.052
+        let warps: [FrameWarpMatrix] = lens.enumerated().map { idx, u in
+            let isFallback = (idx == 4)
+            let s = isFallback ? Float(1.18) : (trueSlope * u + trueIntercept)
+            return FrameWarpMatrix(
+                m00: s, m01: 0, m02: 0,
+                m10: 0, m11: s, m12: 0,
+                scale: s,
+                rotationDegrees: 0,
+                translationXY: (0, 0),
+                rawMAE: 0.02,
+                registeredMAE: 0.01,
+                usedFallback: isFallback,
+                fallbackReason: isFallback ? "low texture" : nil
+            )
+        }
+
+        let fitted = FocalStackRegistration.fitBreathingModel(
+            lensPositions: lens,
+            frameWarps: warps,
+            defaultSlope: -0.082
+        )
+        XCTAssertEqual(fitted.slope, trueSlope, accuracy: 1e-4)
+        XCTAssertEqual(fitted.intercept, trueIntercept, accuracy: 1e-4)
+
+        // Single valid warp anchors intercept using defaultSlope
+        let oneValid = FocalStackRegistration.fitBreathingModel(
+            lensPositions: [0.75, 0.85],
+            frameWarps: [warps[1], warps[4]],
+            defaultSlope: -0.082
+        )
+        XCTAssertEqual(oneValid.slope, -0.082, accuracy: 1e-5)
+        XCTAssertEqual(oneValid.intercept, warps[1].scale - (-0.082) * 0.75, accuracy: 1e-4)
+
+        // Zero valid warps anchors s=1.0 at median u
+        let zeroValid = FocalStackRegistration.fitBreathingModel(
+            lensPositions: [0.60, 0.80, 1.00],
+            frameWarps: [warps[4], warps[4], warps[4]],
+            defaultSlope: -0.082
+        )
+        XCTAssertEqual(zeroValid.slope, -0.082, accuracy: 1e-5)
+        XCTAssertEqual(zeroValid.intercept, 1.0 - (-0.082) * 0.80, accuracy: 1e-5)
+    }
+
+    func testLidarEdgeErosionAndSobelSmoothnessMasking() {
+        let width = 40
+        let height = 30
+        var depth = [Float](repeating: 0.70, count: width * height)
+        var conf = [UInt8](repeating: 2, count: width * height)
+        let midX = width / 2
+
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = y * width + x
+                if x >= midX {
+                    depth[idx] = 2.00
+                }
+                if x == midX - 1 || x == midX {
+                    depth[idx] = 4.90 // edge bleed
+                }
+            }
+        }
+        conf[5 * width + 5] = 1 // low confidence pixel
+
+        let masked = FocusCalibrationFitter.erodeAndMaskNativeLidarConfidence(
+            lidarDepth: depth,
+            lidarConfidence: conf,
+            width: width,
+            height: height
+        )
+        XCTAssertEqual(masked.count, width * height)
+
+        // Edge bleed columns and their 5x5 neighborhood must be zeroed out
+        for y in 0..<height {
+            for x in (midX - 2)...(midX + 1) {
+                XCTAssertEqual(masked[y * width + x], 0, "Expected eroded edge at (\(x), \(y))")
+            }
+        }
+        // Low confidence pixel and 5x5 neighborhood must be zeroed out
+        XCTAssertEqual(masked[5 * width + 5], 0)
+        // Interior smooth pixels remain confidence 2
+        XCTAssertEqual(masked[15 * width + 10], 2)
+        XCTAssertEqual(masked[15 * width + 32], 2)
+    }
+
+    func testAffineAndMonotonicQuadraticFittingAndClamping() throws {
+        // 1. Affine fit with noise on u and extreme outliers
+        let aTrue = -15.0
+        let bTrue = 12.5
+        var uSamples: [Double] = []
+        var invDSamples: [Double] = []
+        for i in 0..<400 {
+            let invD = 0.25 + (3.5 / 399.0) * Double(i)
+            let jitter = 0.003 * sin(Double(i) * 1.7)
+            let u = (invD - bTrue) / aTrue + jitter
+            uSamples.append(u)
+            invDSamples.append(invD)
+        }
+        // Add outliers
+        for i in 0..<25 {
+            uSamples.append(0.88)
+            invDSamples.append(2.8 + 0.01 * Double(i))
+        }
+
+        let affineFit = try FocusCalibrationFitter.fitCurves(
+            uAll: uSamples,
+            invDAll: invDSamples,
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2"
+        )
+        XCTAssertEqual(affineFit.affineLUT.coefficients.a, aTrue, accuracy: 0.35)
+        XCTAssertEqual(affineFit.affineLUT.coefficients.b, bTrue, accuracy: 0.35)
+        XCTAssertGreaterThan(affineFit.affineLUT.fitDiagnostics?.r2Diopter ?? 0, 0.95)
+        XCTAssertLessThan(affineFit.affineLUT.fitDiagnostics?.rmseDiopter ?? 1, 0.15)
+        XCTAssertNotNil(affineFit.affineLUT.calibratedDiopterRange)
+
+        // 2. Curved monotonic quadratic fit
+        var qU: [Double] = []
+        var qInvD: [Double] = []
+        let qaTrue = -22.0
+        let qbTrue = 13.0
+        let qcTrue = 8.0
+        for i in 0..<400 {
+            let u = 0.05 + 0.90 * Double(i) / 399.0
+            let invD = qaTrue * u + qbTrue + qcTrue * u * u + 0.005 * cos(Double(i) * 0.9)
+            qU.append(u)
+            qInvD.append(invD)
+        }
+        let quadFit = try FocusCalibrationFitter.fitCurves(
+            uAll: qU,
+            invDAll: qInvD,
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2"
+        )
+        let quadLUT = try XCTUnwrap(quadFit.quadraticLUT)
+        XCTAssertNotNil(quadLUT.calibratedDiopterRange)
+        XCTAssertLessThan(
+            quadLUT.fitDiagnostics?.rmseDiopter ?? 1,
+            (quadFit.affineLUT.fitDiagnostics?.rmseDiopter ?? 0) * 0.90
+        )
+        XCTAssertEqual(quadFit.recommendedModelType, "quadratic_inv_depth")
+
+        // 3. Monotonicity clamping & non-monotonic rejection
+        let clampedDom = FocusCalibrationFitter.validateQuadraticMonotonicity(
+            a: -15.0,
+            b: 9.5,
+            c: 8.0,
+            observedUMin: 0.50,
+            observedUMax: 0.85
+        )
+        XCTAssertFalse(clampedDom.isMonotonicFullDomain)
+        XCTAssertTrue(clampedDom.isMonotonicObserved)
+        XCTAssertTrue(clampedDom.wasClamped)
+        XCTAssertLessThan(clampedDom.safeUMax, 15.0 / 16.0)
+
+        let rejectedDom = FocusCalibrationFitter.validateQuadraticMonotonicity(
+            a: -10.0,
+            b: 10.0,
+            c: 20.0,
+            observedUMin: 0.20,
+            observedUMax: 0.80
+        )
+        XCTAssertFalse(rejectedDom.isMonotonicObserved)
+    }
+
+    func testPeakExtractionAndCalibrationFitOnParityFixture() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal device unavailable in test host")
+        }
+        let testBundle = Bundle(for: DffPipelineTests.self)
+        guard let fixturesURL = testBundle.url(forResource: "Fixtures", withExtension: nil) else {
+            throw XCTSkip("Parity fixtures not bundled")
+        }
+        let sceneURL = fixturesURL.appendingPathComponent("scene_20261204_000300_par01", isDirectory: true)
+        let tmpBundle = FileManager.default.temporaryDirectory.appendingPathComponent("cal_par_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: sceneURL, to: tmpBundle)
+        defer { try? FileManager.default.removeItem(at: tmpBundle) }
+
+        let pipeline = try MetalDffPipeline()
+        var cfg = DffRuntimeConfig()
+        cfg.guidedRadius = 6
+        cfg.refinementRadius = 4
+
+        let peaks = try pipeline.extractFocusPeakMaps(at: tmpBundle, config: cfg)
+        XCTAssertEqual(peaks.workingWidth, 160)
+        XCTAssertEqual(peaks.workingHeight, 120)
+        XCTAssertEqual(peaks.lensPositionMap.count, 160 * 120)
+        XCTAssertEqual(peaks.confidenceMap.count, 160 * 120)
+        XCTAssertEqual(peaks.isBoundaryPeak.count, 160 * 120)
+        let retainedDeltaMB = peaks.memorySnapshot.postMB - peaks.memorySnapshot.preMB
+        XCTAssertLessThan(retainedDeltaMB, 10.0)
+
+        let fit = try FocusCalibrationFitter.fitCalibration(
+            bundleURLs: [tmpBundle],
+            pipeline: pipeline,
+            dffConfig: cfg
+        )
+        XCTAssertEqual(fit.bundleSummaries.count, 1)
+        XCTAssertGreaterThan(fit.diagnostics.sampleCountRaw ?? 0, 20)
+        XCTAssertNotNil(fit.affineLUT.calibratedDiopterRange)
+        XCTAssertEqual(fit.affineLUT.machineId, "iPhone14,2")
+        XCTAssertNotNil(fit.affineLUT.createdAtIso8601)
+    }
+
+    // MARK: - OpenSpec 08: Single-Scene Rerun, Batch Rerun, Derived Metadata & Raw Immutability
+
+    func testDffRunMetadataStoreRoundTripAndCalibrationFingerprint() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dff_meta_rt_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let json = """
+        {
+          "schema_version": "1.0",
+          "device_model": "iPhone 13 Pro",
+          "machine_id": "iPhone14,2",
+          "camera_position": "back_wide",
+          "focus_operator": "modified_laplacian",
+          "filter_mode": "guided",
+          "working_resolution": [640, 480],
+          "model_type": "affine_inv_depth",
+          "coefficients": { "a": -15.7034, "b": 13.0861, "c": 0.0 },
+          "domain": {
+            "u_min": 0.0,
+            "u_max": 1.0,
+            "min_depth_m": 0.25,
+            "max_depth_m": 5.0,
+            "min_diopter": 0.2,
+            "max_diopter": 4.0
+          },
+          "breathing_prior": { "slope": -0.082, "intercept": 1.058 },
+          "created_at_iso8601": "2026-12-06T08:00:00.000Z"
+        }
+        """
+        let lut = try CalibrationLUT.decode(from: Data(json.utf8))
+        XCTAssertEqual(lut.createdAtIso8601, "2026-12-06T08:00:00.000Z")
+        XCTAssertEqual(lut.fingerprint.modelType, "affine_inv_depth")
+        XCTAssertEqual(lut.fingerprint.workingResolution, [640, 480])
+        XCTAssertTrue(lut.compactSummary.contains("2026-12-06T08:00:00.000Z"))
+
+        let result = DffReconstructionResult(
+            sceneId: "scene_meta_test",
+            dffDepthURL: dir.appendingPathComponent("dff_depth.bin"),
+            outputWidth: 640,
+            outputHeight: 480,
+            workingWidth: 640,
+            workingHeight: 480,
+            latencyMs: 142.5,
+            registrationMs: 28.0,
+            metalComputeMs: 110.5,
+            medianConfidence: 0.72,
+            fallbackFrameCount: 1,
+            memorySnapshot: MemorySnapshot(
+                prePipelineBytes: 100_000_000,
+                peakDuringDffBytes: 220_000_000,
+                postTeardownBytes: 102_000_000
+            ),
+            appliedLUT: lut
+        )
+        let metrics = DepthComparisonMetrics(
+            sceneId: "scene_meta_test",
+            validPixelCount: 12000,
+            absRel: 0.064,
+            rmseMeters: 0.145,
+            maeMeters: 0.098,
+            delta1: 0.94,
+            dffMedianMeters: 1.42,
+            lidarMedianMeters: 1.45
+        )
+        let runMeta = DffRunMetadata.make(
+            result: result,
+            lut: lut,
+            calibrationSource: .userOverride,
+            metrics: metrics
+        )
+        try DffRunMetadataStore.save(runMeta, to: dir)
+
+        let reloaded = try XCTUnwrap(DffRunMetadataStore.load(from: dir))
+        XCTAssertEqual(reloaded, runMeta)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("metadata.json").path))
+    }
+
+    @MainActor
+    func testExplicitDffRerunOverwritesDffDepthAndPreservesRawCaptureInputs() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal device unavailable in test host")
+        }
+        let testBundle = Bundle(for: DffPipelineTests.self)
+        guard let fixturesURL = testBundle.url(forResource: "Fixtures", withExtension: nil) else {
+            throw XCTSkip("Parity fixtures not bundled")
+        }
+
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dff_rerun_\(UUID().uuidString)", isDirectory: true)
+        let overrideDir = tmpRoot.appendingPathComponent("override", isDirectory: true)
+        let sceneDir = tmpRoot.appendingPathComponent("scene_20261204_000300_par01", isDirectory: true)
+        try FileManager.default.createDirectory(at: overrideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let fixtureScene = fixturesURL.appendingPathComponent("scene_20261204_000300_par01", isDirectory: true)
+        try FileManager.default.copyItem(at: fixtureScene, to: sceneDir)
+        let fixtureLUT = try CalibrationLUT.load(from: fixturesURL.appendingPathComponent("parity_calibration_lut.json"))
+        try CalibrationLUT.saveActive(fixtureLUT, to: overrideDir)
+
+        // Seed a sentinel dff_depth.bin so we can distinguish cached load vs explicit rerun.
+        let sentinelDepths = [Float](repeating: 4.5, count: 160 * 120)
+        let dffURL = sceneDir.appendingPathComponent("dff_depth.bin")
+        try DffDepthBinary.write(depthMeters: sentinelDepths, width: 160, height: 120, to: dffURL)
+
+        let rawHashesBefore = try rawCaptureFileHashes(in: sceneDir)
+        let savedBundle = SavedSceneBundle(
+            id: "scene_20261204_000300_par01",
+            url: sceneDir,
+            createdAt: Date(),
+            captureMode: .singleSession,
+            frameCount: 24
+        )
+        let coordinator = CameraSessionCoordinator()
+
+        // 1. Default preview (forceRerun == false) uses existing dff_depth.bin on disk.
+        let cachedPkg = try await coordinator.computeDepthPreview(
+            for: savedBundle,
+            forceRerun: false,
+            overrideDirectory: overrideDir
+        )
+        XCTAssertEqual(cachedPkg.metrics?.dffMedianMeters ?? 0, 4.5, accuracy: 1e-4)
+        XCTAssertNil(try DffRunMetadataStore.load(from: sceneDir))
+
+        // 2. Explicit rerun (forceRerun == true) overwrites dff_depth.bin and writes dff_run_metadata.json.
+        let rerunPkg = try await coordinator.computeDepthPreview(
+            for: savedBundle,
+            forceRerun: true,
+            overrideDirectory: overrideDir
+        )
+        XCTAssertNotEqual(rerunPkg.metrics?.dffMedianMeters ?? 4.5, 4.5, accuracy: 0.05)
+        XCTAssertNotNil(rerunPkg.dffRunMetadata)
+        XCTAssertNotNil(coordinator.lastDepthPreview?.dffRunMetadata)
+        let savedRunMeta = try XCTUnwrap(DffRunMetadataStore.load(from: sceneDir))
+        XCTAssertEqual(savedRunMeta.lutFingerprint, fixtureLUT.fingerprint)
+        XCTAssertEqual(savedRunMeta.calibrationSource, CalibrationSource.userOverride.rawValue)
+
+        let rawHashesAfter = try rawCaptureFileHashes(in: sceneDir)
+        XCTAssertEqual(rawHashesAfter, rawHashesBefore, "Raw capture files must remain byte-for-byte immutable")
+    }
+
+    @MainActor
+    func testBatchDffRerunSequentialErrorIsolationAndCancellation() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal device unavailable in test host")
+        }
+        let testBundle = Bundle(for: DffPipelineTests.self)
+        guard let fixturesURL = testBundle.url(forResource: "Fixtures", withExtension: nil) else {
+            throw XCTSkip("Parity fixtures not bundled")
+        }
+
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dff_batch_\(UUID().uuidString)", isDirectory: true)
+        let overrideDir = tmpRoot.appendingPathComponent("override", isDirectory: true)
+        try FileManager.default.createDirectory(at: overrideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let fixtureScene = fixturesURL.appendingPathComponent("scene_20261204_000300_par01", isDirectory: true)
+        let fixtureLUT = try CalibrationLUT.load(from: fixturesURL.appendingPathComponent("parity_calibration_lut.json"))
+        try CalibrationLUT.saveActive(fixtureLUT, to: overrideDir)
+
+        let bundleAURL = tmpRoot.appendingPathComponent("scene_batch_a", isDirectory: true)
+        let bundleCorruptURL = tmpRoot.appendingPathComponent("scene_batch_corrupt", isDirectory: true)
+        let bundleBURL = tmpRoot.appendingPathComponent("scene_batch_b", isDirectory: true)
+        try FileManager.default.copyItem(at: fixtureScene, to: bundleAURL)
+        try FileManager.default.copyItem(at: fixtureScene, to: bundleBURL)
+        try FileManager.default.createDirectory(at: bundleCorruptURL, withIntermediateDirectories: true)
+        try Data("{ invalid json".utf8).write(to: bundleCorruptURL.appendingPathComponent("metadata.json"))
+
+        try? FileManager.default.removeItem(at: bundleAURL.appendingPathComponent("dff_depth.bin"))
+        try? FileManager.default.removeItem(at: bundleBURL.appendingPathComponent("dff_depth.bin"))
+        let hashesA = try rawCaptureFileHashes(in: bundleAURL)
+        let hashesB = try rawCaptureFileHashes(in: bundleBURL)
+
+        let bundles = [
+            SavedSceneBundle(id: "scene_batch_a", url: bundleAURL, createdAt: Date(), captureMode: .singleSession, frameCount: 24),
+            SavedSceneBundle(id: "scene_batch_corrupt", url: bundleCorruptURL, createdAt: Date(), captureMode: .singleSession, frameCount: nil),
+            SavedSceneBundle(id: "scene_batch_b", url: bundleBURL, createdAt: Date(), captureMode: .singleSession, frameCount: 24)
+        ]
+
+        let coordinator = CameraSessionCoordinator()
+        let summary = await coordinator.rerunDffBatch(for: bundles, overrideDirectory: overrideDir)
+
+        XCTAssertEqual(summary.totalRequested, 3)
+        XCTAssertEqual(summary.succeededCount, 2)
+        XCTAssertEqual(summary.failedCount, 1)
+        XCTAssertFalse(summary.wasCancelled)
+        XCTAssertTrue(summary.outcomes[0].succeeded)
+        XCTAssertFalse(summary.outcomes[1].succeeded)
+        XCTAssertNotNil(summary.outcomes[1].errorMessage)
+        XCTAssertTrue(summary.outcomes[2].succeeded)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundleAURL.appendingPathComponent("dff_depth.bin").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundleBURL.appendingPathComponent("dff_depth.bin").path))
+        XCTAssertNotNil(try DffRunMetadataStore.load(from: bundleAURL))
+        XCTAssertNotNil(try DffRunMetadataStore.load(from: bundleBURL))
+        XCTAssertEqual(try rawCaptureFileHashes(in: bundleAURL), hashesA)
+        XCTAssertEqual(try rawCaptureFileHashes(in: bundleBURL), hashesB)
+
+        // Cancellation test across multiple queued bundles.
+        let manyBundles = (0..<6).map { idx in
+            SavedSceneBundle(
+                id: "scene_cancel_\(idx)",
+                url: idx.isMultiple(of: 2) ? bundleAURL : bundleBURL,
+                createdAt: Date(),
+                captureMode: .singleSession,
+                frameCount: 24
+            )
+        }
+        let batchTask = Task { @MainActor in
+            await coordinator.rerunDffBatch(for: manyBundles, overrideDirectory: overrideDir)
+        }
+        while coordinator.batchDffProgress == nil {
+            await Task.yield()
+        }
+        coordinator.cancelBatchDff()
+        let cancelledSummary = await batchTask.value
+        XCTAssertTrue(cancelledSummary.wasCancelled)
+        XCTAssertLessThan(cancelledSummary.outcomes.count, manyBundles.count)
+    }
+
+    private func rawCaptureFileHashes(in bundleURL: URL) throws -> [String: String] {
+        let fm = FileManager.default
+        var hashes: [String: String] = [:]
+        let topLevel = ["metadata.json", "rgb_reference.png", "lidar_depth.bin", "lidar_confidence.bin"]
+        for rel in topLevel {
+            let fileURL = bundleURL.appendingPathComponent(rel)
+            if fm.fileExists(atPath: fileURL.path) {
+                let data = try Data(contentsOf: fileURL)
+                hashes[rel] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        let framesDir = bundleURL.appendingPathComponent("rgb_frames", isDirectory: true)
+        if fm.fileExists(atPath: framesDir.path) {
+            let items = try fm.contentsOfDirectory(at: framesDir, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for item in items {
+                let data = try Data(contentsOf: item)
+                hashes["rgb_frames/\(item.lastPathComponent)"] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        return hashes
     }
 
     // MARK: - Helpers

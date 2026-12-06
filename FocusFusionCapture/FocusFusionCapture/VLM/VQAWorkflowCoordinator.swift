@@ -13,6 +13,16 @@ enum VLMRunnerFactory {
             return MLXSmolVLM2Runner(variant: .twoPointTwoBillion4Bit)
         }
     }
+
+    static func makeRunner(forModelId modelId: String) -> any OnDeviceVLMRunner {
+        if let preset = VLMModelPreset.preset(forModelId: modelId) {
+            return makeRunner(for: preset)
+        }
+        if modelId.lowercased().contains("smolvlm") {
+            return MLXSmolVLM2Runner(variant: .custom(modelId: modelId))
+        }
+        return MLXFastVLMRunner(variant: .custom(modelId: modelId))
+    }
 }
 
 @MainActor
@@ -48,12 +58,39 @@ final class VQAWorkflowCoordinator: ObservableObject {
         activeTask = nil
     }
 
+    func rerun(
+        record: OnDeviceVLMRunRecord,
+        markers: [SoMMarker],
+        runnerOverride: (any OnDeviceVLMRunner)? = nil,
+        sampler: any SystemResourceSampling = LiveSystemResourceSampler()
+    ) {
+        let pair = EvaluationConditionPair(condition: record.condition, depthSource: record.depthSource)
+        let preset = VLMModelPreset.preset(forModelId: record.modelId) ?? .primary
+        let config = VLMGenerationConfig(
+            maxTokens: record.maxTokens ?? 128,
+            temperature: 0.0
+        )
+        run(
+            pairs: [pair],
+            preset: preset,
+            question: record.question,
+            markers: markers,
+            generationConfig: config,
+            modelIdOverride: record.modelId,
+            parentRunId: record.runId,
+            runnerOverride: runnerOverride,
+            sampler: sampler
+        )
+    }
+
     func run(
         pairs: [EvaluationConditionPair],
         preset: VLMModelPreset,
         question: String,
         markers: [SoMMarker],
         generationConfig: VLMGenerationConfig = VLMGenerationConfig(),
+        modelIdOverride: String? = nil,
+        parentRunId: String? = nil,
         runnerOverride: (any OnDeviceVLMRunner)? = nil,
         sampler: any SystemResourceSampling = LiveSystemResourceSampler()
     ) {
@@ -62,6 +99,9 @@ final class VQAWorkflowCoordinator: ObservableObject {
         isRunning = true
         progressFraction = 0.0
         streamingResponse = ""
+
+        let resolvedModelId = modelIdOverride ?? preset.huggingFaceId
+        let requiredHeadroomMB = VLMModelPreset.minimumAvailableMemoryMB(forModelId: resolvedModelId)
 
         activeTask = Task { [weak self] in
             guard let self else { return }
@@ -75,10 +115,11 @@ final class VQAWorkflowCoordinator: ObservableObject {
 
             do {
                 let bundleInput = try SceneBundleV1Reader.load(bundleURL: bundleURL)
+                let dffTimestampIso8601 = DffRunMetadataStore.latestDffTimestamp(in: bundleURL).iso8601
                 let coordinator = VLMResourceCoordinator(
                     resourceReleaser: resourceReleaser,
                     sampler: sampler,
-                    minimumAvailableMemoryMB: preset.minimumAvailableMemoryMB
+                    minimumAvailableMemoryMB: requiredHeadroomMB
                 )
 
                 for (idx, pair) in pairs.enumerated() {
@@ -87,22 +128,24 @@ final class VQAWorkflowCoordinator: ObservableObject {
                     streamingResponse = ""
                     statusText = "(\(idx + 1)/\(pairs.count)) Formatting \(pair.label)..."
 
-                    let runner = runnerOverride ?? VLMRunnerFactory.makeRunner(for: preset)
+                    let runner = runnerOverride ?? VLMRunnerFactory.makeRunner(forModelId: resolvedModelId)
                     let formatted = try DepthPromptFormatter.format(
                         bundle: bundleInput,
                         markers: markers,
                         question: question,
                         condition: pair.condition,
                         depthSource: pair.depthSource,
-                        supportsMultipleImages: runner.supportsMultipleImages
+                        supportsMultipleImages: runner.supportsMultipleImages,
+                        preferLiveBundleDepths: true
                     )
 
-                    statusText = "(\(idx + 1)/\(pairs.count)) Loading & running \(preset.displayName)..."
+                    let modelDisplay = VLMModelPreset.preset(forModelId: resolvedModelId)?.displayName ?? resolvedModelId
+                    statusText = "(\(idx + 1)/\(pairs.count)) Loading & running \(modelDisplay)..."
                     let outcome = await coordinator.executeStagedRun(
                         runner: runner,
                         input: formatted,
                         config: generationConfig,
-                        requiredHeadroomMB: preset.minimumAvailableMemoryMB,
+                        requiredHeadroomMB: requiredHeadroomMB,
                         loadProgressHandler: { [weak self] fraction in
                             Task { @MainActor [weak self] in
                                 self?.progressFraction = fraction
@@ -125,7 +168,10 @@ final class VQAWorkflowCoordinator: ObservableObject {
                         modelId: runner.modelId,
                         input: formatted,
                         question: question,
-                        outcome: outcome
+                        outcome: outcome,
+                        maxTokens: generationConfig.maxTokens,
+                        parentRunId: parentRunId,
+                        dffRunTimestampIso8601: dffTimestampIso8601
                     )
                     let updatedLog = try VLMRunLogStore.append(record, to: bundleURL)
                     runRecords = updatedLog.runs.reversed()

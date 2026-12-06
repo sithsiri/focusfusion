@@ -109,6 +109,36 @@ struct SavedSceneBundle: Identifiable, Equatable, Sendable {
     let frameCount: Int?
 }
 
+struct BatchDffProgress: Sendable, Equatable {
+    let completed: Int
+    let total: Int
+    let currentSceneId: String?
+    let isCancelling: Bool
+}
+
+struct BatchDffBundleOutcome: Identifiable, Sendable {
+    var id: String { sceneId }
+    let sceneId: String
+    let bundleURL: URL
+    let metrics: DepthComparisonMetrics?
+    let latencyMs: Double?
+    let memorySnapshot: MemorySnapshot?
+    let errorMessage: String?
+
+    var succeeded: Bool { errorMessage == nil }
+}
+
+struct BatchDffSummary: Identifiable, Sendable {
+    let id = UUID()
+    let totalRequested: Int
+    let outcomes: [BatchDffBundleOutcome]
+    let wasCancelled: Bool
+
+    var succeededCount: Int { outcomes.filter(\.succeeded).count }
+    var failedCount: Int { outcomes.filter { !$0.succeeded }.count }
+    var cancelledCount: Int { max(0, totalRequested - outcomes.count) }
+}
+
 enum CaptureError: LocalizedError {
     case cameraPermissionDenied
     case missingBackWideCamera

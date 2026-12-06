@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import UIKit
 
-struct DepthComparisonMetrics: Sendable, Equatable {
+struct DepthComparisonMetrics: Codable, Sendable, Equatable {
     let sceneId: String
     let validPixelCount: Int
     let absRel: Float
@@ -11,6 +11,17 @@ struct DepthComparisonMetrics: Sendable, Equatable {
     let delta1: Float
     let dffMedianMeters: Float
     let lidarMedianMeters: Float
+
+    enum CodingKeys: String, CodingKey {
+        case sceneId = "scene_id"
+        case validPixelCount = "valid_pixel_count"
+        case absRel = "abs_rel"
+        case rmseMeters = "rmse_meters"
+        case maeMeters = "mae_meters"
+        case delta1
+        case dffMedianMeters = "dff_median_meters"
+        case lidarMedianMeters = "lidar_median_meters"
+    }
 }
 
 struct DepthPreviewPackage: Sendable, Identifiable {
@@ -24,6 +35,31 @@ struct DepthPreviewPackage: Sendable, Identifiable {
     let metrics: DepthComparisonMetrics?
     let reconstructionLatencyMs: Double?
     let memorySnapshot: MemorySnapshot?
+    let dffRunMetadata: DffRunMetadata?
+
+    init(
+        sceneId: String,
+        rgbImage: UIImage?,
+        dffColorImage: UIImage,
+        lidarColorImage: UIImage,
+        minMeters: Float,
+        maxMeters: Float,
+        metrics: DepthComparisonMetrics?,
+        reconstructionLatencyMs: Double?,
+        memorySnapshot: MemorySnapshot?,
+        dffRunMetadata: DffRunMetadata? = nil
+    ) {
+        self.sceneId = sceneId
+        self.rgbImage = rgbImage
+        self.dffColorImage = dffColorImage
+        self.lidarColorImage = lidarColorImage
+        self.minMeters = minMeters
+        self.maxMeters = maxMeters
+        self.metrics = metrics
+        self.reconstructionLatencyMs = reconstructionLatencyMs
+        self.memorySnapshot = memorySnapshot
+        self.dffRunMetadata = dffRunMetadata
+    }
 }
 
 enum DepthMetricsAndPreview {
@@ -168,7 +204,8 @@ enum DepthMetricsAndPreview {
     static func buildPreviewPackage(
         bundleURL: URL,
         reconstructionResult: DffReconstructionResult? = nil,
-        previewSize: CGSize = CGSize(width: 320, height: 240)
+        dffRunMetadata: DffRunMetadata? = nil,
+        previewSize: CGSize? = nil
     ) throws -> DepthPreviewPackage {
         let metaURL = bundleURL.appendingPathComponent("metadata.json")
         let metaData = try Data(contentsOf: metaURL)
@@ -176,7 +213,8 @@ enum DepthMetricsAndPreview {
 
         let rgbW = meta.intrinsics.rgb.width
         let rgbH = meta.intrinsics.rgb.height
-        let dffURL = bundleURL.appendingPathComponent("dff_depth.bin")
+        let resolvedPreviewSize = previewSize ?? (rgbH > rgbW ? CGSize(width: 240, height: 320) : CGSize(width: 320, height: 240))
+        let dffURL = reconstructionResult?.dffDepthURL ?? bundleURL.appendingPathComponent("dff_depth.bin")
         let dffDepth = try DffDepthBinary.read(from: dffURL, width: rgbW, height: rgbH)
 
         let lidW = meta.lidar.width
@@ -196,8 +234,8 @@ enum DepthMetricsAndPreview {
             lidarIntrinsics: meta.intrinsics.lidar
         )
 
-        let pw = Int(previewSize.width)
-        let ph = Int(previewSize.height)
+        let pw = max(Int(resolvedPreviewSize.width), 1)
+        let ph = max(Int(resolvedPreviewSize.height), 1)
         let dffPreview = downsampleDepthNearest(dffDepth, srcW: rgbW, srcH: rgbH, dstW: pw, dstH: ph)
         let projLidar = projectLidarToRGBGrid(
             lidarDepth: lidarDepth,
@@ -228,6 +266,15 @@ enum DepthMetricsAndPreview {
 
         let refURL = bundleURL.appendingPathComponent(meta.lidar.referenceRgbFile)
         let rgbImage = UIImage(contentsOfFile: refURL.path)
+        let defaultDffURL = bundleURL.appendingPathComponent("dff_depth.bin")
+        let resolvedRunMetadata: DffRunMetadata?
+        if let dffRunMetadata {
+            resolvedRunMetadata = dffRunMetadata
+        } else if reconstructionResult == nil || reconstructionResult?.dffDepthURL == defaultDffURL {
+            resolvedRunMetadata = try? DffRunMetadataStore.load(from: bundleURL)
+        } else {
+            resolvedRunMetadata = nil
+        }
 
         return DepthPreviewPackage(
             sceneId: meta.sceneId,
@@ -237,8 +284,9 @@ enum DepthMetricsAndPreview {
             minMeters: lo,
             maxMeters: hi,
             metrics: metrics,
-            reconstructionLatencyMs: reconstructionResult?.latencyMs,
-            memorySnapshot: reconstructionResult?.memorySnapshot
+            reconstructionLatencyMs: reconstructionResult?.latencyMs ?? resolvedRunMetadata?.latencyMs,
+            memorySnapshot: reconstructionResult?.memorySnapshot ?? resolvedRunMetadata?.memorySnapshot,
+            dffRunMetadata: resolvedRunMetadata
         )
     }
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -29,6 +29,18 @@ class RegistrationConfig:
     max_scale: float = 1.20
     max_translation_frac: float = 0.15
     default_breathing_slope: float = -0.082  # empirical iPhone 13 Pro wide ds/du
+
+    def oriented_for(self, width: int, height: int) -> "RegistrationConfig":
+        """Return a copy whose working dimensions match the portrait/landscape orientation of `width x height`."""
+        if width <= 0 or height <= 0 or self.working_width <= 0 or self.working_height <= 0:
+            return self
+        if (height > width) != (self.working_height > self.working_width):
+            return replace(
+                self,
+                working_width=self.working_height,
+                working_height=self.working_width,
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -280,7 +292,8 @@ def register_focal_stack(
         reg_mae = float(np.mean(np.abs(ref_luma - aligned)))
 
         # If a non-fallback warp actually worsened photometric MAE substantially, revert to scale prior
-        if not used_fallback and reg_mae > raw_mae * 1.25 and reg_mae > 0.08:
+        if not used_fallback and reg_mae > raw_mae * 1.15 and reg_mae > 0.025:
+            bad_mae = reg_mae
             fallback_scale = float(np.clip(fit_slope * u + fit_intercept, cfg.min_scale, cfg.max_scale))
             warp = _center_scale_warp(fallback_scale, cx, cy)
             aligned = cv2.warpAffine(
@@ -292,7 +305,7 @@ def register_focal_stack(
             ).astype(np.float32, copy=False)
             reg_mae = float(np.mean(np.abs(ref_luma - aligned)))
             used_fallback = True
-            fallback_reason = f"residual worsened (reg_mae={reg_mae:.4f})"
+            fallback_reason = f"residual worsened (reg_mae={bad_mae:.4f})"
 
         aligned_stack[idx] = aligned
         scale, _aniso, rot_deg, t_ctr = _decompose_affine_2x3(warp, cx, cy)
