@@ -31,7 +31,7 @@ coreml = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["focusfusion_dff*", "focusfusion_eval*"]
+include = ["focusfusion_dff*", "focusfusion_eval*", "focusfusion_vqa*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
