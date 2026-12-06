@@ -167,6 +167,42 @@ struct FocalSweepMetadata: Codable, Sendable, Equatable {
     }
 }
 
+struct LidarCoverageDiagnostics: Codable, Sendable, Equatable {
+    let validCount: Int
+    let totalCount: Int
+    let validFraction: Double
+    let minMeters: Float?
+    let medianMeters: Float?
+
+    var validPercentage: Double {
+        validFraction * 100.0
+    }
+
+    var isCriticallyLow: Bool {
+        validFraction < 0.05
+    }
+
+    var isLiveLowCoverage: Bool {
+        validFraction < 0.15
+    }
+
+    static let empty = LidarCoverageDiagnostics(
+        validCount: 0,
+        totalCount: 0,
+        validFraction: 0.0,
+        minMeters: nil,
+        medianMeters: nil
+    )
+
+    enum CodingKeys: String, CodingKey {
+        case validCount = "valid_count"
+        case totalCount = "total_count"
+        case validFraction = "valid_fraction"
+        case minMeters = "min_meters"
+        case medianMeters = "median_meters"
+    }
+}
+
 struct LidarMetadata: Codable, Sendable, Equatable {
     let depthFile: String
     let confidenceFile: String
@@ -182,6 +218,66 @@ struct LidarMetadata: Codable, Sendable, Equatable {
     let depthAccuracy: String
     let isFiltered: Bool
     let timestampNs: Int64
+    let validPixelCount: Int?
+    let totalPixelCount: Int?
+    let validFraction: Double?
+    let minDepthMeters: Float?
+    let medianDepthMeters: Float?
+
+    init(
+        depthFile: String,
+        confidenceFile: String,
+        referenceRgbFile: String,
+        width: Int,
+        height: Int,
+        depthDtype: String,
+        depthUnit: String,
+        confidenceDtype: String,
+        confidenceValues: [Int],
+        confidenceSource: ConfidenceSource,
+        depthQuality: String,
+        depthAccuracy: String,
+        isFiltered: Bool,
+        timestampNs: Int64,
+        validPixelCount: Int? = nil,
+        totalPixelCount: Int? = nil,
+        validFraction: Double? = nil,
+        minDepthMeters: Float? = nil,
+        medianDepthMeters: Float? = nil
+    ) {
+        self.depthFile = depthFile
+        self.confidenceFile = confidenceFile
+        self.referenceRgbFile = referenceRgbFile
+        self.width = width
+        self.height = height
+        self.depthDtype = depthDtype
+        self.depthUnit = depthUnit
+        self.confidenceDtype = confidenceDtype
+        self.confidenceValues = confidenceValues
+        self.confidenceSource = confidenceSource
+        self.depthQuality = depthQuality
+        self.depthAccuracy = depthAccuracy
+        self.isFiltered = isFiltered
+        self.timestampNs = timestampNs
+        self.validPixelCount = validPixelCount
+        self.totalPixelCount = totalPixelCount
+        self.validFraction = validFraction
+        self.minDepthMeters = minDepthMeters
+        self.medianDepthMeters = medianDepthMeters
+    }
+
+    var coverageDiagnostics: LidarCoverageDiagnostics? {
+        guard let validPixelCount, let totalPixelCount, let validFraction else {
+            return nil
+        }
+        return LidarCoverageDiagnostics(
+            validCount: validPixelCount,
+            totalCount: totalPixelCount,
+            validFraction: validFraction,
+            minMeters: minDepthMeters,
+            medianMeters: medianDepthMeters
+        )
+    }
 
     enum CodingKeys: String, CodingKey {
         case depthFile = "depth_file"
@@ -198,6 +294,11 @@ struct LidarMetadata: Codable, Sendable, Equatable {
         case depthAccuracy = "depth_accuracy"
         case isFiltered = "is_filtered"
         case timestampNs = "timestamp_ns"
+        case validPixelCount = "valid_pixel_count"
+        case totalPixelCount = "total_pixel_count"
+        case validFraction = "valid_fraction"
+        case minDepthMeters = "min_depth_meters"
+        case medianDepthMeters = "median_depth_meters"
     }
 }
 

@@ -232,7 +232,12 @@ enum SceneBundleWriter {
                     depthQuality: lidarSnapshot.depthQuality,
                     depthAccuracy: lidarSnapshot.depthAccuracy,
                     isFiltered: lidarSnapshot.isFiltered,
-                    timestampNs: lidarSnapshot.timestampNs
+                    timestampNs: lidarSnapshot.timestampNs,
+                    validPixelCount: lidarSnapshot.coverage.validCount,
+                    totalPixelCount: lidarSnapshot.coverage.totalCount,
+                    validFraction: lidarSnapshot.coverage.validFraction,
+                    minDepthMeters: lidarSnapshot.coverage.minMeters,
+                    medianDepthMeters: lidarSnapshot.coverage.medianMeters
                 )
             )
 

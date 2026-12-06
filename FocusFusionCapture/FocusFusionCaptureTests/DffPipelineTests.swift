@@ -942,6 +942,29 @@ final class DffPipelineTests: XCTestCase {
         XCTAssertLessThan(cancelledSummary.outcomes.count, manyBundles.count)
     }
 
+    func testDiopterBandCoverageAndTargetBandGuidanceAboveLidarFloor() {
+        // Near: >= 1.0 D (~0.70-1.0 m); Mid: 0.5-1.0 D (1.0-2.0 m); Far: 0.2-0.5 D (2.0-5.0 m)
+        let invDiopters: [Double] = [
+            1.33, // 0.75 m -> Near
+            1.00, // 1.00 m -> Near
+            0.80, // 1.25 m -> Mid
+            0.50, // 2.00 m -> Mid
+            0.40, // 2.50 m -> Far
+            0.25, // 4.00 m -> Far
+            0.10, // > 5.0 m -> outside
+            .nan
+        ]
+        let coverage = DiopterBandCoverage.compute(from: invDiopters)
+        XCTAssertEqual(coverage.nearCount, 2)
+        XCTAssertEqual(coverage.midCount, 2)
+        XCTAssertEqual(coverage.farCount, 2)
+        XCTAssertEqual(coverage.totalCount, 6)
+
+        XCTAssertTrue(CalibrationTargetBand.near.distanceHint.contains("0.75"))
+        XCTAssertTrue(CalibrationTargetBand.near.diopterHint.contains("1.0"))
+        XCTAssertTrue(CalibrationTargetBand.near.guidanceText.contains("0.70"))
+    }
+
     private func rawCaptureFileHashes(in bundleURL: URL) throws -> [String: String] {
         let fm = FileManager.default
         var hashes: [String: String] = [:]

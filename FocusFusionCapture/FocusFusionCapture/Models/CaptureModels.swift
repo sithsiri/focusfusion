@@ -99,6 +99,44 @@ struct CapturedLidarSnapshot {
     let referencePixelBuffer: CVPixelBuffer
     let referenceTimestampNs: Int64
     let referenceIntrinsics: simd_float3x3?
+    let coverage: LidarCoverageDiagnostics
+
+    init(
+        depthData: Data,
+        confidenceData: Data,
+        width: Int,
+        height: Int,
+        confidenceSource: ConfidenceSource,
+        depthQuality: String,
+        depthAccuracy: String,
+        isFiltered: Bool,
+        timestampNs: Int64,
+        lidarIntrinsics: simd_float3x3?,
+        lidarReferenceDimensions: [Int],
+        referencePixelBuffer: CVPixelBuffer,
+        referenceTimestampNs: Int64,
+        referenceIntrinsics: simd_float3x3?,
+        coverage: LidarCoverageDiagnostics? = nil
+    ) {
+        self.depthData = depthData
+        self.confidenceData = confidenceData
+        self.width = width
+        self.height = height
+        self.confidenceSource = confidenceSource
+        self.depthQuality = depthQuality
+        self.depthAccuracy = depthAccuracy
+        self.isFiltered = isFiltered
+        self.timestampNs = timestampNs
+        self.lidarIntrinsics = lidarIntrinsics
+        self.lidarReferenceDimensions = lidarReferenceDimensions
+        self.referencePixelBuffer = referencePixelBuffer
+        self.referenceTimestampNs = referenceTimestampNs
+        self.referenceIntrinsics = referenceIntrinsics
+        self.coverage = coverage ?? DepthBufferConverter.measureCoverage(
+            depthData: depthData,
+            confidenceData: confidenceData
+        )
+    }
 }
 
 struct SavedSceneBundle: Identifiable, Equatable, Sendable {

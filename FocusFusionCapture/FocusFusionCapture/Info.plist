@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>FocusFusion requires camera and LiDAR depth access to capture diopter-spaced focal stacks and metric depth bundles.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save selected scene images to your Photos library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

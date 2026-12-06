@@ -1,6 +1,40 @@
 import SwiftUI
 import UIKit
 
+struct ImageActionsModifier: ViewModifier {
+    let image: UIImage
+    @State private var isSharing = false
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            Button {
+                UIPasteboard.general.image = image
+            } label: {
+                Label("Copy Image", systemImage: "doc.on.doc")
+            }
+            Button {
+                isSharing = true
+            } label: {
+                Label("Share Image", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+            } label: {
+                Label("Save to Photos", systemImage: "square.and.arrow.down")
+            }
+        }
+        .sheet(isPresented: $isSharing) {
+            ShareSheet(activityItems: [image])
+        }
+    }
+}
+
+extension View {
+    func imageActions(for image: UIImage) -> some View {
+        modifier(ImageActionsModifier(image: image))
+    }
+}
+
 struct ShareSheet: UIViewControllerRepresentable {
     let activityItems: [Any]
 
@@ -14,6 +48,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 private struct BundlePipelineStatus: Equatable {
     let hasDffDepth: Bool
     let dffRunMeta: DffRunMetadata?
+    let lidarCoverage: LidarCoverageDiagnostics?
     let somMarkerCount: Int?
     let vlmRunCount: Int
 }
@@ -265,6 +300,18 @@ struct BundleListView: View {
                             label: status.hasDffDepth ? "DfF" : "No DfF",
                             tint: status.hasDffDepth ? .mint : .orange
                         )
+                        if let cov = status.lidarCoverage {
+                            if cov.validCount == 0 {
+                                badgeView(label: "No LiDAR", tint: .red)
+                            } else if cov.isCriticallyLow {
+                                badgeView(
+                                    label: String(format: "LiDAR %.1f%%", cov.validPercentage),
+                                    tint: .orange
+                                )
+                            }
+                        } else if status.dffRunMeta != nil && status.dffRunMeta?.lidarMetrics == nil {
+                            badgeView(label: "No LiDAR", tint: .orange)
+                        }
                         if let markerCount = status.somMarkerCount {
                             badgeView(
                                 label: "SoM:\(markerCount)",
@@ -286,11 +333,37 @@ struct BundleListView: View {
                             Text(String(format: "AbsRel %.3f | RMSE %.3fm", metrics.absRel, metrics.rmseMeters))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.mint)
+                        } else if let cov = status?.lidarCoverage {
+                            Text(
+                                String(
+                                    format: "LiDAR %.1f%% (%d/%d px) — metrics N/A",
+                                    cov.validPercentage,
+                                    cov.validCount,
+                                    cov.totalCount
+                                )
+                            )
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.orange)
+                        } else {
+                            Text("LiDAR metrics N/A")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.orange)
                         }
                         Text(runMeta.lutFingerprint.modelType)
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }
+                } else if let cov = status?.lidarCoverage, cov.isCriticallyLow {
+                    Text(
+                        String(
+                            format: "LiDAR valid: %d/%d px (%.1f%%) — likely <0.70m or occluded",
+                            cov.validCount,
+                            cov.totalCount,
+                            cov.validPercentage
+                        )
+                    )
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.orange)
                 }
             }
 
@@ -438,21 +511,53 @@ struct BundleListView: View {
     }
 
     private func refreshStatuses() {
-        var next: [String: BundlePipelineStatus] = [:]
-        let fm = FileManager.default
-        for bundle in bundles {
-            let dffExists = fm.fileExists(atPath: bundle.url.appendingPathComponent("dff_depth.bin").path)
-            let dffMeta = try? DffRunMetadataStore.load(from: bundle.url)
-            let somSet = try? SoMAnnotationStore.load(from: bundle.url)
-            let vlmRuns = (try? VLMRunLogStore.load(from: bundle.url)?.runs.count) ?? 0
-            next[bundle.id] = BundlePipelineStatus(
-                hasDffDepth: dffExists,
-                dffRunMeta: dffMeta,
-                somMarkerCount: somSet?.markers.count,
-                vlmRunCount: vlmRuns
-            )
+        let currentBundles = bundles
+        Task.detached(priority: .userInitiated) {
+            var next: [String: BundlePipelineStatus] = [:]
+            let fm = FileManager.default
+            let decoder = JSONDecoder()
+            for bundle in currentBundles {
+                let dffExists = fm.fileExists(atPath: bundle.url.appendingPathComponent("dff_depth.bin").path)
+                let dffMeta = try? DffRunMetadataStore.load(from: bundle.url)
+                let somSet = try? SoMAnnotationStore.load(from: bundle.url)
+                let vlmRuns = (try? VLMRunLogStore.load(from: bundle.url)?.runs.count) ?? 0
+                let lidarCov = Self.loadLidarCoverage(from: bundle.url, decoder: decoder)
+                next[bundle.id] = BundlePipelineStatus(
+                    hasDffDepth: dffExists,
+                    dffRunMeta: dffMeta,
+                    lidarCoverage: lidarCov,
+                    somMarkerCount: somSet?.markers.count,
+                    vlmRunCount: vlmRuns
+                )
+            }
+            await MainActor.run {
+                statusesByBundleId = next
+            }
         }
-        statusesByBundleId = next
+    }
+
+    private nonisolated static func loadLidarCoverage(
+        from bundleURL: URL,
+        decoder: JSONDecoder
+    ) -> LidarCoverageDiagnostics? {
+        let metaURL = bundleURL.appendingPathComponent("metadata.json")
+        guard let metaData = try? Data(contentsOf: metaURL),
+              let meta = try? decoder.decode(SceneBundleMetadata.self, from: metaData) else {
+            return nil
+        }
+        if let cached = meta.lidar.coverageDiagnostics {
+            return cached
+        }
+        let depthURL = bundleURL.appendingPathComponent(meta.lidar.depthFile)
+        guard let depthData = try? Data(contentsOf: depthURL) else {
+            return nil
+        }
+        let confURL = bundleURL.appendingPathComponent(meta.lidar.confidenceFile)
+        let confData = try? Data(contentsOf: confURL)
+        return DepthBufferConverter.measureCoverage(
+            depthData: depthData,
+            confidenceData: confData
+        )
     }
 }
 

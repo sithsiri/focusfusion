@@ -92,10 +92,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showLogsSheet) {
-            DiagnosticsLogSheet(
-                probe: coordinator.probeDiagnostics,
-                logs: coordinator.logMessages
-            )
+            DiagnosticsLogSheet(coordinator: coordinator)
         }
         .sheet(item: $shareBundle) { bundle in
             ShareSheet(activityItems: [bundle.url])
@@ -184,6 +181,47 @@ struct ContentView: View {
             if case let .sweeping(current, total) = coordinator.phase {
                 ProgressView(value: Double(current), total: Double(max(total, 1)))
                     .tint(.yellow)
+            }
+
+            if coordinator.captureMode == .singleSession && coordinator.isLiveLidarLowCoverage {
+                let pct = coordinator.liveLidarCoverage.map { String(format: "%.0f%%", $0.validPercentage) } ?? "0%"
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                    Text("LiDAR \(pct) valid — Move back > 0.75 m or check sensor obstruction")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.yellow)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let lidarWarning = coordinator.lastCaptureLidarWarning {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(lidarWarning)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        coordinator.dismissLastCaptureLidarWarning()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
             }
 
             if let lastSceneId = coordinator.lastExportedSceneId {
@@ -425,14 +463,64 @@ struct ContentView: View {
 }
 
 private struct DiagnosticsLogSheet: View {
-    let probe: ProbeDiagnostics?
-    let logs: [String]
+    @ObservedObject var coordinator: CameraSessionCoordinator
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                if let probe {
+                Section("LiDAR Depth Telemetry") {
+                    if coordinator.captureMode == .singleSession {
+                        if let live = coordinator.liveLidarCoverage {
+                            LabeledContent(
+                                "Live Valid Pixels",
+                                value: String(format: "%d / %d (%.1f%%)", live.validCount, live.totalCount, live.validPercentage)
+                            )
+                            if let minM = live.minMeters, let medM = live.medianMeters {
+                                LabeledContent(
+                                    "Live Depth (Min / Med)",
+                                    value: String(format: "%.2f m / %.2f m", minM, medM)
+                                )
+                            } else {
+                                LabeledContent("Live Depth (Min / Med)", value: "None (all NaN)")
+                            }
+                            LabeledContent(
+                                "Live Low-Range Warning",
+                                value: coordinator.isLiveLidarLowCoverage ? "ACTIVE (<15%)" : "Normal"
+                            )
+                        } else {
+                            LabeledContent("Live Valid Pixels", value: "Waiting for depth frames...")
+                        }
+                    } else {
+                        LabeledContent("Live Preview Depth", value: "Inactive in \(coordinator.captureMode.rawValue)")
+                    }
+
+                    if let lastCap = coordinator.lastCapturedLidarCoverage {
+                        LabeledContent(
+                            "Last Capture Valid",
+                            value: String(format: "%d / %d (%.1f%%)", lastCap.validCount, lastCap.totalCount, lastCap.validPercentage)
+                        )
+                        if let minM = lastCap.minMeters, let medM = lastCap.medianMeters {
+                            LabeledContent(
+                                "Last Capture Depth",
+                                value: String(format: "min %.2f m | med %.2f m", minM, medM)
+                            )
+                        }
+                    }
+
+                    Toggle(
+                        "Diagnostic: Depth Filtering (isFilteringEnabled)",
+                        isOn: Binding(
+                            get: { coordinator.isLidarFilteringEnabled },
+                            set: { coordinator.setLidarFilteringEnabled($0) }
+                        )
+                    )
+                    Text("Default is OFF (unfiltered raw LiDAR depth). This diagnostic-only toggle updates AVCaptureDepthDataOutput.isFilteringEnabled for subsequent depth callbacks; metadata.json records is_filtered.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let probe = coordinator.probeDiagnostics {
                     Section("Hardware Capability Probe") {
                         LabeledContent("Locked Mode", value: "\(probe.supportsLockedMode)")
                         LabeledContent("Custom LensPos", value: "\(probe.supportsCustomLensPosition)")
@@ -444,7 +532,7 @@ private struct DiagnosticsLogSheet: View {
                     }
                 }
                 Section("Session Logs") {
-                    ForEach(Array(logs.enumerated()), id: \.offset) { _, line in
+                    ForEach(Array(coordinator.logMessages.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(.caption2.monospaced())
                     }

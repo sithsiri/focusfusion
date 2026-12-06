@@ -233,6 +233,7 @@ struct VQAEvaluationView: View {
                 ForEach(Array(previewImages.enumerated()), id: \.offset) { _, img in
                     Image(uiImage: img)
                         .resizable()
+                        .imageActions(for: img)
                         .aspectRatio(contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }

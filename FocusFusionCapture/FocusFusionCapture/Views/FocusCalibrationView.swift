@@ -18,24 +18,24 @@ enum CalibrationTargetBand: String, CaseIterable, Identifiable {
 
     var distanceHint: String {
         switch self {
-        case .near: return "~0.3–0.6 m"
-        case .mid: return "~1.0–2.0 m"
+        case .near: return "~0.75–1.0 m"
+        case .mid: return "~1.2–2.0 m"
         case .far: return "~2.5–4.5 m"
         }
     }
 
     var diopterHint: String {
         switch self {
-        case .near: return "> 2.0 D"
-        case .mid: return "0.7–2.0 D"
-        case .far: return "0.2–0.7 D"
+        case .near: return "1.0–1.4 D"
+        case .mid: return "0.5–1.0 D"
+        case .far: return "0.2–0.5 D"
         }
     }
 
     var guidanceText: String {
         switch self {
-        case .near: return "Aim 0.3–0.6 m at textured print, wood grain, or objects."
-        case .mid: return "Aim 1.0–2.0 m at a textured desk, shelf, or chair."
+        case .near: return "Aim 0.75–1.0 m at textured print, wood grain, or objects (stay ≥0.75 m; LiDAR returns NaN closer than ~0.70 m)."
+        case .mid: return "Aim 1.2–2.0 m at a textured desk, shelf, or chair."
         case .far: return "Aim 2.5–4.5 m at a textured wall, bookshelf, or doorway."
         }
     }
@@ -47,6 +47,7 @@ struct SelectableCalibrationBundle: Identifiable, Equatable {
     let machineId: String?
     let isCompatible: Bool
     let lidarCoverage: DiopterBandCoverage
+    let lidarCoverageDiagnostics: LidarCoverageDiagnostics
 }
 
 @MainActor
@@ -69,6 +70,7 @@ final class FocusCalibrationViewModel: ObservableObject {
     @Published var showDepthComparisonSheet = false
 
     @Published var statusBanner: String?
+    @Published var captureWarning: String?
     @Published var errorMessage: String?
     @Published var exportURL: URL?
 
@@ -113,6 +115,7 @@ final class FocusCalibrationViewModel: ObservableObject {
             let metaURL = bundle.url.appendingPathComponent("metadata.json")
             var machineId: String?
             var coverage = DiopterBandCoverage.empty
+            var lidarDiagnostics = LidarCoverageDiagnostics.empty
             if let data = try? Data(contentsOf: metaURL),
                let meta = try? decoder.decode(SceneBundleMetadata.self, from: data) {
                 machineId = meta.device.machineId
@@ -122,6 +125,10 @@ final class FocusCalibrationViewModel: ObservableObject {
                     if let depths = try? DffDepthBinary.read(from: depthURL, width: meta.lidar.width, height: meta.lidar.height),
                        let confData = try? Data(contentsOf: confURL) {
                         let confs = [UInt8](confData)
+                        lidarDiagnostics = DepthBufferConverter.measureCoverage(
+                            depths: depths,
+                            confidence: confs
+                        )
                         var invDs: [Double] = []
                         invDs.reserveCapacity(depths.count / 2)
                         for i in 0..<min(depths.count, confs.count) {
@@ -131,6 +138,8 @@ final class FocusCalibrationViewModel: ObservableObject {
                             }
                         }
                         coverage = DiopterBandCoverage.compute(from: invDs)
+                    } else if let cached = meta.lidar.coverageDiagnostics {
+                        lidarDiagnostics = cached
                     }
                 }
             }
@@ -140,7 +149,8 @@ final class FocusCalibrationViewModel: ObservableObject {
                     bundle: bundle,
                     machineId: machineId,
                     isCompatible: compatible,
-                    lidarCoverage: coverage
+                    lidarCoverage: coverage,
+                    lidarCoverageDiagnostics: lidarDiagnostics
                 )
             )
         }
@@ -180,6 +190,7 @@ final class FocusCalibrationViewModel: ObservableObject {
         guard !isCapturing, !isFitting else { return }
         isCapturing = true
         errorMessage = nil
+        captureWarning = nil
         statusBanner = nil
         defer { isCapturing = false }
 
@@ -192,6 +203,18 @@ final class FocusCalibrationViewModel: ObservableObject {
             fitResult = nil
             candidatePreview = nil
             baselinePreview = nil
+
+            let capturedDiag = availableBundles.first(where: { $0.id == saved.id })?.lidarCoverageDiagnostics
+                ?? coordinator.lastCapturedLidarCoverage
+            if let diag = capturedDiag, diag.isCriticallyLow {
+                captureWarning = String(
+                    format: "Captured %@ yielded only %.1f%% valid LiDAR pixels (%d/%d). Targets closer than ~0.70 m or obstructed sensors return NaN depth — move to ≥0.75 m and recapture.",
+                    saved.id,
+                    diag.validPercentage,
+                    diag.validCount,
+                    diag.totalCount
+                )
+            }
             statusBanner = "Captured \(selectedTargetBand.rawValue) target (\(saved.id))."
         } catch {
             errorMessage = error.localizedDescription
@@ -460,7 +483,28 @@ struct FocusCalibrationView: View {
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.green)
                         }
+
+                        if coordinator.captureMode == .singleSession && coordinator.isLiveLidarLowCoverage {
+                            let pct = coordinator.liveLidarCoverage.map { String(format: "%.0f%%", $0.validPercentage) } ?? "0%"
+                            Text("Live LiDAR \(pct) valid — move ≥0.75 m")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
                     }
+                }
+
+                if let warning = viewModel.captureWarning {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(warning)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 Button {
@@ -552,6 +596,14 @@ struct FocusCalibrationView: View {
                                             .foregroundStyle(.orange)
                                     } else {
                                         Text("N:\(item.lidarCoverage.nearCount) M:\(item.lidarCoverage.midCount) F:\(item.lidarCoverage.farCount)")
+                                        if item.lidarCoverageDiagnostics.isCriticallyLow {
+                                            Text(
+                                                item.lidarCoverageDiagnostics.validCount == 0
+                                                    ? "No LiDAR"
+                                                    : String(format: "LiDAR %.1f%%", item.lidarCoverageDiagnostics.validPercentage)
+                                            )
+                                            .foregroundStyle(.orange)
+                                        }
                                     }
                                 }
                                 .font(.caption2.monospaced())
@@ -573,9 +625,9 @@ struct FocusCalibrationView: View {
         Section("Diopter-Band Coverage") {
             let cov = viewModel.combinedCoverage
             HStack(spacing: 8) {
-                coveragePill(title: "Near >2.0D", count: cov.nearCount)
-                coveragePill(title: "Mid 0.7–2.0D", count: cov.midCount)
-                coveragePill(title: "Far 0.2–0.7D", count: cov.farCount)
+                coveragePill(title: "Near 1.0–1.4D", count: cov.nearCount)
+                coveragePill(title: "Mid 0.5–1.0D", count: cov.midCount)
+                coveragePill(title: "Far 0.2–0.5D", count: cov.farCount)
             }
             if cov.nearCount == 0 || cov.midCount == 0 || cov.farCount == 0 {
                 Text("Tip: Capture or select bundles covering all three bands (Near, Mid, Far) for full room-range accuracy.")

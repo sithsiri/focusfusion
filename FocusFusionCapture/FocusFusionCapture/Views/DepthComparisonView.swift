@@ -1,7 +1,18 @@
 import SwiftUI
+import UIKit
 
 struct DepthComparisonView: View {
+    private enum PreviewPresentation: String, CaseIterable, Identifiable {
+        case overlay = "Overlay"
+        case sideBySide = "Side by Side"
+
+        var id: String { rawValue }
+    }
+
     @State private var package: DepthPreviewPackage
+    @State private var presentation: PreviewPresentation = .overlay
+    @State private var dffOpacity = 0.0
+    @State private var lidarOpacity = 0.0
     let bundleURL: URL?
     let isBusy: Bool
     let onRerunDff: (() async throws -> DepthPreviewPackage)?
@@ -98,36 +109,60 @@ struct DepthComparisonView: View {
                         }
                     }
 
-                    HStack(spacing: 10) {
-                        depthCard(title: "Classical DfF", image: package.dffColorImage)
-                        depthCard(title: "LiDAR (Ref)", image: package.lidarColorImage)
+                    if package.rgbImage != nil {
+                        Picker("Depth preview", selection: $presentation) {
+                            ForEach(PreviewPresentation.allCases) { option in
+                                Text(option.rawValue).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    if presentation == .overlay, let rgb = package.rgbImage {
+                        overlayPreview(reference: rgb)
+                        opacityControl(
+                            title: "DfF opacity",
+                            value: $dffOpacity,
+                            accessibilityId: "dff-opacity"
+                        )
+                        opacityControl(
+                            title: "LiDAR opacity",
+                            value: $lidarOpacity,
+                            accessibilityId: "lidar-opacity"
+                        )
+                    } else {
+                        HStack(spacing: 10) {
+                            depthCard(title: "Classical DfF", image: package.dffColorImage)
+                            depthCard(title: "LiDAR (Ref)", image: package.lidarColorImage)
+                        }
                     }
 
                     sharedColorbar
 
+                    if let cov = package.lidarCoverage, cov.isCriticallyLow || package.metrics == nil {
+                        lidarLowCoverageBanner(cov)
+                    }
+
                     if let metrics = package.metrics {
                         metricsCard(metrics)
-                    } else {
-                        Text("No high-confidence LiDAR pixels in [0.25m, 5.0m] for evaluation.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    } else if package.lidarCoverage == nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No high-confidence LiDAR pixels in [0.25m, 5.0m] for evaluation.")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            Text("Targets closer than ~0.70 m or specular/occluded surfaces produce NaN LiDAR pixels.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                     }
 
                     if package.reconstructionLatencyMs != nil || package.memorySnapshot != nil {
                         runtimeCard
                     }
 
-                    if let rgb = package.rgbImage {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Reference RGB")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Image(uiImage: rgb)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
                 }
                 .padding(16)
             }
@@ -154,6 +189,7 @@ struct DepthComparisonView: View {
             Image(uiImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
+                .imageActions(for: image)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
@@ -161,6 +197,60 @@ struct DepthComparisonView: View {
                 )
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func overlayPreview(reference: UIImage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Reference RGB + Depth Overlays")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ZStack {
+                alignedImage(reference)
+                alignedImage(package.dffColorImage)
+                    .opacity(dffOpacity)
+                alignedImage(package.lidarColorImage)
+                    .opacity(lidarOpacity)
+            }
+            .imageActions(for: reference)
+            .aspectRatio(package.dffColorImage.size, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(.secondary.opacity(0.25), lineWidth: 1)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Reference RGB with DfF and LiDAR depth overlays")
+        }
+    }
+
+    private func alignedImage(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .imageActions(for: image)
+    }
+
+    private func opacityControl(
+        title: String,
+        value: Binding<Double>,
+        accessibilityId: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("\(Int((value.wrappedValue * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: 0...1)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(accessibilityId)
+                .accessibilityValue("\(Int((value.wrappedValue * 100).rounded())) percent")
+        }
     }
 
     private var sharedColorbar: some View {
@@ -184,10 +274,55 @@ struct DepthComparisonView: View {
         }
     }
 
+    private func lidarLowCoverageBanner(_ cov: LidarCoverageDiagnostics) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(
+                    cov.validCount == 0
+                        ? "No Valid LiDAR Depth (0%)"
+                        : String(format: "Low LiDAR Coverage (%.1f%%)", cov.validPercentage)
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.orange)
+            }
+            Text(
+                String(
+                    format: "Observed %d / %d valid LiDAR pixels (%.1f%%)%@.",
+                    cov.validCount,
+                    cov.totalCount,
+                    cov.validPercentage,
+                    cov.minMeters.flatMap { minM in
+                        cov.medianMeters.map { medM in
+                            String(format: " — min %.2f m, median %.2f m", minM, medM)
+                        }
+                    } ?? ""
+                )
+            )
+            .font(.caption2.monospaced())
+            .foregroundStyle(.primary)
+            Text("builtInLiDARDepthCamera (AVCaptureDepthDataOutput) has a ~0.70 m minimum depth floor. Targets closer than ~0.70 m or specular/occluded surfaces produce NaN LiDAR pixels (or sparse edge-only artifacts).")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private func metricsCard(_ m: DepthComparisonMetrics) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Accuracy vs High-Confidence LiDAR (\(m.validPixelCount) px)")
-                .font(.caption.weight(.semibold))
+            HStack {
+                Text("Accuracy vs High-Confidence LiDAR (\(m.validPixelCount) px)")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if let cov = package.lidarCoverage, !cov.isCriticallyLow {
+                    Text(String(format: "LiDAR %.1f%% (%d/%d)", cov.validPercentage, cov.validCount, cov.totalCount))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 metricCell(label: "AbsRel", value: String(format: "%.3f", m.absRel))
                 metricCell(label: "RMSE", value: String(format: "%.3f m", m.rmseMeters))

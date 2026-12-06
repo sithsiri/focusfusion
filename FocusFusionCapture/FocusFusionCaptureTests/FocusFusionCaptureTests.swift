@@ -649,6 +649,299 @@ final class FocusFusionCaptureTests: XCTestCase {
         XCTAssertGreaterThan(maxDiff, 0.05)
     }
 
+    // MARK: - LiDAR Coverage Diagnostics Tests
+
+    func testDepthBufferConverterMeasureCoverageAllNaNSparseAndNormalFloat32AndFloat16() throws {
+        // 1. All-NaN Float32 CVPixelBuffer
+        let nanPB32 = try makeDepthFloat32PixelBuffer(width: 20, height: 15) { _, _ in .nan }
+        let nanCov32 = DepthBufferConverter.measureCoverage(pixelBuffer: nanPB32)
+        XCTAssertEqual(nanCov32.validCount, 0)
+        XCTAssertEqual(nanCov32.totalCount, 300)
+        XCTAssertEqual(nanCov32.validFraction, 0.0, accuracy: 1e-9)
+        XCTAssertNil(nanCov32.minMeters)
+        XCTAssertNil(nanCov32.medianMeters)
+        XCTAssertTrue(nanCov32.isCriticallyLow)
+        XCTAssertTrue(nanCov32.isLiveLowCoverage)
+
+        // 2. All-NaN Float16 CVPixelBuffer
+        let nanPB16 = try makeDepthFloat16PixelBuffer(width: 16, height: 12) { _, _ in .nan }
+        let nanCov16 = DepthBufferConverter.measureCoverage(pixelBuffer: nanPB16)
+        XCTAssertEqual(nanCov16.validCount, 0)
+        XCTAssertEqual(nanCov16.totalCount, 192)
+        XCTAssertNil(nanCov16.minMeters)
+        XCTAssertNil(nanCov16.medianMeters)
+
+        // 3. Sparse-edge buffer (< 5% valid, exact small-N median)
+        let sparsePB = try makeDepthFloat32PixelBuffer(width: 10, height: 10) { r, c in
+            if r == 0 && c == 0 { return 0.72 }
+            if r == 0 && c == 9 { return 1.10 }
+            if r == 9 && c == 9 { return 1.50 }
+            if r == 5 && c == 5 { return 0.0 } // non-positive ignored
+            return .nan
+        }
+        let sparseCov = DepthBufferConverter.measureCoverage(pixelBuffer: sparsePB)
+        XCTAssertEqual(sparseCov.validCount, 3)
+        XCTAssertEqual(sparseCov.totalCount, 100)
+        XCTAssertEqual(sparseCov.validFraction, 0.03, accuracy: 1e-6)
+        XCTAssertTrue(sparseCov.isCriticallyLow)
+        XCTAssertEqual(try XCTUnwrap(sparseCov.minMeters), 0.72, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(sparseCov.medianMeters), 1.10, accuracy: 1e-5)
+
+        // 4. Normal Float32 buffer (> 128 valid pixels -> exercises zero-alloc histogram median)
+        let normalPB32 = try makeDepthFloat32PixelBuffer(width: 20, height: 20) { r, _ in
+            // 20 rows, each row 0.80 + 0.10 * row -> [0.80 ... 2.70], median ~1.75
+            0.80 + Float(r) * 0.10
+        }
+        let normalCov32 = DepthBufferConverter.measureCoverage(pixelBuffer: normalPB32)
+        XCTAssertEqual(normalCov32.validCount, 400)
+        XCTAssertEqual(normalCov32.totalCount, 400)
+        XCTAssertEqual(normalCov32.validFraction, 1.0, accuracy: 1e-6)
+        XCTAssertFalse(normalCov32.isCriticallyLow)
+        XCTAssertFalse(normalCov32.isLiveLowCoverage)
+        XCTAssertEqual(try XCTUnwrap(normalCov32.minMeters), 0.80, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(normalCov32.medianMeters), 1.75, accuracy: 0.02)
+
+        // 5. Normal Float16 buffer (> 128 valid pixels, 75% valid)
+        let normalPB16 = try makeDepthFloat16PixelBuffer(width: 20, height: 20) { r, _ in
+            if r < 5 { return .nan }
+            return 1.00 + Float(r - 5) * 0.10 // 15 rows -> [1.00 ... 2.40], median 1.70
+        }
+        let normalCov16 = DepthBufferConverter.measureCoverage(pixelBuffer: normalPB16)
+        XCTAssertEqual(normalCov16.validCount, 300)
+        XCTAssertEqual(normalCov16.totalCount, 400)
+        XCTAssertEqual(normalCov16.validFraction, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(normalCov16.minMeters), 1.00, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(normalCov16.medianMeters), 1.70, accuracy: 0.02)
+
+        // 6. Converted [Float] & Data with confidence filtering
+        let depths: [Float] = [0.85, 1.25, 2.00, .nan, 0.95]
+        let conf: [UInt8] = [2, 2, 0, 0, 2] // 2.00 is masked out by conf == 0
+        let arrayCov = DepthBufferConverter.measureCoverage(depths: depths, confidence: conf)
+        XCTAssertEqual(arrayCov.validCount, 3)
+        XCTAssertEqual(arrayCov.totalCount, 5)
+        XCTAssertEqual(try XCTUnwrap(arrayCov.minMeters), 0.85, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(arrayCov.medianMeters), 0.95, accuracy: 1e-5)
+
+        var rawData = Data(count: depths.count * 4)
+        rawData.withUnsafeMutableBytes { raw in
+            let dst = raw.assumingMemoryBound(to: UInt32.self)
+            for (i, d) in depths.enumerated() {
+                dst[i] = d.bitPattern.littleEndian
+            }
+        }
+        let dataCov = DepthBufferConverter.measureCoverage(depthData: rawData, confidenceData: Data(conf))
+        XCTAssertEqual(dataCov.validCount, arrayCov.validCount)
+        XCTAssertEqual(dataCov.totalCount, arrayCov.totalCount)
+        XCTAssertEqual(try XCTUnwrap(dataCov.minMeters), 0.85, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(dataCov.medianMeters), 0.95, accuracy: 1e-5)
+    }
+
+    func testSceneBundleV1BackwardsCompatibilityWithoutCoverageFieldsAndPreviewPackage() throws {
+        let legacyMetadataJSON = """
+        {
+          "schema_version": "1.0",
+          "scene_id": "scene_20261201_000000_legacy",
+          "created_at_iso8601": "2026-12-01T00:00:00.000Z",
+          "device": {
+            "model": "iPhone 13 Pro",
+            "machine_id": "iPhone14,2",
+            "os_version": "17.0",
+            "ram_bytes": 6000000000
+          },
+          "probe": {
+            "lidar_device_supports_locked_focus": true,
+            "lidar_lens_position_moved": true,
+            "concurrent_depth_active": true,
+            "notes": "legacy"
+          },
+          "capture_mode": "single_session",
+          "handoff_duration_ms": null,
+          "intrinsics": {
+            "rgb": { "width": 16, "height": 12, "matrix_3x3_row_major": [16,0,8,0,16,6,0,0,1], "reference_dimensions": [16,12] },
+            "lidar": { "width": 8, "height": 6, "matrix_3x3_row_major": [8,0,4,0,8,3,0,0,1], "reference_dimensions": [8,6] }
+          },
+          "locked_exposure": { "duration_seconds": 0.016, "iso": 100 },
+          "locked_white_balance": { "red_gain": 1.2, "green_gain": 1.0, "blue_gain": 1.4 },
+          "focal_sweep": { "frame_count": 0, "diopter_range": [4.0, 0.2], "frames": [] },
+          "lidar": {
+            "depth_file": "lidar_depth.bin",
+            "confidence_file": "lidar_confidence.bin",
+            "reference_rgb_file": "rgb_reference.png",
+            "width": 8,
+            "height": 6,
+            "depth_dtype": "float32_le",
+            "depth_unit": "meters",
+            "confidence_dtype": "uint8",
+            "confidence_values": [0, 1, 2],
+            "confidence_source": "depth_data_quality_mapped",
+            "depth_quality": "high",
+            "depth_accuracy": "absolute",
+            "is_filtered": false,
+            "timestamp_ns": 1000
+          }
+        }
+        """
+
+        let decodedLegacy = try JSONDecoder().decode(SceneBundleMetadata.self, from: Data(legacyMetadataJSON.utf8))
+        XCTAssertEqual(decodedLegacy.sceneId, "scene_20261201_000000_legacy")
+        XCTAssertNil(decodedLegacy.lidar.validPixelCount)
+        XCTAssertNil(decodedLegacy.lidar.validFraction)
+        XCTAssertNil(decodedLegacy.lidar.coverageDiagnostics)
+
+        // Build a bundle on disk using legacy metadata.json and all-NaN LiDAR depth -> DepthMetricsAndPreview computes 0% coverage
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("legacy_cov_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        try Data(legacyMetadataJSON.utf8).write(to: tmpDir.appendingPathComponent("metadata.json"), options: .atomic)
+        let refPB = try makeSolidBGRAPixelBuffer(width: 16, height: 12, value: 120)
+        try SceneBundleWriter.encodeBGRAPixelBufferToPNG(refPB, destinationURL: tmpDir.appendingPathComponent("rgb_reference.png"))
+        try DffDepthBinary.write(depthMeters: [Float](repeating: 1.5, count: 16 * 12), width: 16, height: 12, to: tmpDir.appendingPathComponent("dff_depth.bin"))
+        try DffDepthBinary.write(depthMeters: [Float](repeating: .nan, count: 8 * 6), width: 8, height: 6, to: tmpDir.appendingPathComponent("lidar_depth.bin"))
+        try Data(repeating: 0, count: 8 * 6).write(to: tmpDir.appendingPathComponent("lidar_confidence.bin"), options: .atomic)
+
+        let pkg = try DepthMetricsAndPreview.buildPreviewPackage(bundleURL: tmpDir)
+        XCTAssertNil(pkg.metrics)
+        let cov = try XCTUnwrap(pkg.lidarCoverage)
+        XCTAssertEqual(cov.validCount, 0)
+        XCTAssertEqual(cov.totalCount, 48)
+        XCTAssertEqual(cov.validFraction, 0.0, accuracy: 1e-9)
+        XCTAssertTrue(cov.isCriticallyLow)
+    }
+
+    @MainActor
+    func testLiveLidarCoverageHysteresisSuppressesSingleFrameFlicker() {
+        let lowSample = LidarCoverageDiagnostics(validCount: 5, totalCount: 100, validFraction: 0.05, minMeters: 0.71, medianMeters: 0.72)
+        let normalSample = LidarCoverageDiagnostics(validCount: 80, totalCount: 100, validFraction: 0.80, minMeters: 0.85, medianMeters: 1.40)
+
+        let coordinator = CameraSessionCoordinator()
+        coordinator.captureMode = .singleSession
+        coordinator.phase = .ready
+
+        // Single low frame does not flip warning
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        XCTAssertFalse(coordinator.isLiveLidarLowCoverage)
+
+        // Returning to normal suppresses single-frame flicker
+        coordinator.applyLiveLidarCoverageSample(normalSample)
+        XCTAssertFalse(coordinator.isLiveLidarLowCoverage)
+
+        // Two consecutive low frames activate warning
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        XCTAssertFalse(coordinator.isLiveLidarLowCoverage)
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        XCTAssertTrue(coordinator.isLiveLidarLowCoverage)
+
+        // Single normal frame does not clear warning
+        coordinator.applyLiveLidarCoverageSample(normalSample)
+        XCTAssertTrue(coordinator.isLiveLidarLowCoverage)
+
+        // Back to low resets normal streak
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        XCTAssertTrue(coordinator.isLiveLidarLowCoverage)
+
+        // Two consecutive normal frames clear warning
+        coordinator.applyLiveLidarCoverageSample(normalSample)
+        XCTAssertTrue(coordinator.isLiveLidarLowCoverage)
+        coordinator.applyLiveLidarCoverageSample(normalSample)
+        XCTAssertFalse(coordinator.isLiveLidarLowCoverage)
+
+        // Ignored during active sweep
+        coordinator.phase = .sweeping(currentFrame: 1, totalFrames: 12)
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        coordinator.applyLiveLidarCoverageSample(lowSample)
+        XCTAssertFalse(coordinator.isLiveLidarLowCoverage)
+    }
+
+    @MainActor
+    func testCoordinatorPostCaptureLidarWarningAndDiagnosticFilteringToggle() {
+        let coordinator = CameraSessionCoordinator()
+        XCTAssertFalse(coordinator.isLidarFilteringEnabled)
+        XCTAssertNil(coordinator.lastCaptureLidarWarning)
+
+        let zeroCov = LidarCoverageDiagnostics(validCount: 0, totalCount: 76_800, validFraction: 0.0, minMeters: nil, medianMeters: nil)
+        coordinator.recordCapturedLidarCoverage(zeroCov, isFiltered: false)
+        XCTAssertEqual(coordinator.lastCapturedLidarCoverage, zeroCov)
+        XCTAssertTrue(coordinator.lastCaptureLidarWarning?.contains("0%") == true)
+        XCTAssertTrue(coordinator.lastCaptureLidarWarning?.contains("0.70 m") == true)
+
+        let edgeCov = LidarCoverageDiagnostics(validCount: 1733, totalCount: 76_800, validFraction: 1733.0 / 76_800.0, minMeters: 0.70, medianMeters: 0.73)
+        coordinator.recordCapturedLidarCoverage(edgeCov, isFiltered: false)
+        XCTAssertTrue(coordinator.lastCaptureLidarWarning?.contains("2.3%") == true)
+
+        let goodCov = LidarCoverageDiagnostics(validCount: 45_000, totalCount: 76_800, validFraction: 45_000.0 / 76_800.0, minMeters: 0.80, medianMeters: 1.50)
+        coordinator.recordCapturedLidarCoverage(goodCov, isFiltered: false)
+        XCTAssertNil(coordinator.lastCaptureLidarWarning)
+
+        coordinator.setLidarFilteringEnabled(true)
+        XCTAssertTrue(coordinator.isLidarFilteringEnabled)
+        XCTAssertTrue(coordinator.logMessages.last?.contains("isFilteringEnabled=true") == true)
+    }
+
+    private func makeDepthFloat32PixelBuffer(
+        width: Int,
+        height: Int,
+        generator: (Int, Int) -> Float32
+    ) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_DepthFloat32,
+            nil,
+            &pb
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        for r in 0..<height {
+            let row = base.advanced(by: r * bytesPerRow).assumingMemoryBound(to: Float32.self)
+            for c in 0..<width {
+                row[c] = generator(r, c)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func makeDepthFloat16PixelBuffer(
+        width: Int,
+        height: Int,
+        generator: (Int, Int) -> Float32
+    ) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_DepthFloat16,
+            nil,
+            &pb
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        for r in 0..<height {
+            let row = base.advanced(by: r * bytesPerRow).assumingMemoryBound(to: UInt16.self)
+            for c in 0..<width {
+                let f = generator(r, c)
+                #if arch(arm64)
+                row[c] = Float16(f).bitPattern
+                #else
+                row[c] = f.isNaN ? 0x7E00 : 0x3C00
+                #endif
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
     private func makeTestCalibration() -> CalibrationLUT {
         CalibrationLUT(
             schemaVersion: "1.0",

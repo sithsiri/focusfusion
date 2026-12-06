@@ -20,9 +20,9 @@ struct CalibrationSamplingConfig: Sendable, Equatable {
 }
 
 struct DiopterBandCoverage: Sendable, Equatable {
-    let nearCount: Int  // > 2.0 D (< 0.50 m)
-    let midCount: Int   // 0.7 - 2.0 D (0.50 - 1.43 m)
-    let farCount: Int   // 0.2 - 0.7 D (1.43 - 5.0 m)
+    let nearCount: Int  // >= 1.0 D (<= 1.0 m; 1.0–1.43 D above ~0.70 m LiDAR floor)
+    let midCount: Int   // 0.5 - 1.0 D (1.0 - 2.0 m)
+    let farCount: Int   // 0.2 - 0.5 D (2.0 - 5.0 m)
 
     var totalCount: Int { nearCount + midCount + farCount }
 
@@ -42,9 +42,9 @@ struct DiopterBandCoverage: Sendable, Equatable {
         var far = 0
         for d in invDiopters {
             guard d.isFinite, d > 0 else { continue }
-            if d > 2.0 {
+            if d >= 1.0 {
                 near += 1
-            } else if d >= 0.7 {
+            } else if d >= 0.5 {
                 mid += 1
             } else if d >= 0.2 {
                 far += 1

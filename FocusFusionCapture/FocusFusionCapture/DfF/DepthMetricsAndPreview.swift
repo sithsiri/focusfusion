@@ -33,6 +33,7 @@ struct DepthPreviewPackage: Sendable, Identifiable {
     let minMeters: Float
     let maxMeters: Float
     let metrics: DepthComparisonMetrics?
+    let lidarCoverage: LidarCoverageDiagnostics?
     let reconstructionLatencyMs: Double?
     let memorySnapshot: MemorySnapshot?
     let dffRunMetadata: DffRunMetadata?
@@ -45,6 +46,7 @@ struct DepthPreviewPackage: Sendable, Identifiable {
         minMeters: Float,
         maxMeters: Float,
         metrics: DepthComparisonMetrics?,
+        lidarCoverage: LidarCoverageDiagnostics? = nil,
         reconstructionLatencyMs: Double?,
         memorySnapshot: MemorySnapshot?,
         dffRunMetadata: DffRunMetadata? = nil
@@ -56,6 +58,7 @@ struct DepthPreviewPackage: Sendable, Identifiable {
         self.minMeters = minMeters
         self.maxMeters = maxMeters
         self.metrics = metrics
+        self.lidarCoverage = lidarCoverage
         self.reconstructionLatencyMs = reconstructionLatencyMs
         self.memorySnapshot = memorySnapshot
         self.dffRunMetadata = dffRunMetadata
@@ -233,6 +236,10 @@ enum DepthMetricsAndPreview {
             lidarConfidence: lidarConf,
             lidarIntrinsics: meta.intrinsics.lidar
         )
+        let lidarCoverage = DepthBufferConverter.measureCoverage(
+            depths: lidarDepth,
+            confidence: lidarConf
+        )
 
         let pw = max(Int(resolvedPreviewSize.width), 1)
         let ph = max(Int(resolvedPreviewSize.height), 1)
@@ -284,6 +291,7 @@ enum DepthMetricsAndPreview {
             minMeters: lo,
             maxMeters: hi,
             metrics: metrics,
+            lidarCoverage: lidarCoverage,
             reconstructionLatencyMs: reconstructionResult?.latencyMs ?? resolvedRunMetadata?.latencyMs,
             memorySnapshot: reconstructionResult?.memorySnapshot ?? resolvedRunMetadata?.memorySnapshot,
             dffRunMetadata: resolvedRunMetadata

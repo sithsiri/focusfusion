@@ -6,11 +6,52 @@ import os
 import simd
 import UIKit
 
+struct LiveLidarCoverageTracker: Sendable, Equatable {
+    let lowCoverageThreshold: Double
+    let requiredConsecutiveSamples: Int
+    private(set) var isLowCoverage: Bool = false
+    private var consecutiveLowCount: Int = 0
+    private var consecutiveNormalCount: Int = 0
+
+    init(lowCoverageThreshold: Double = 0.15, requiredConsecutiveSamples: Int = 2) {
+        self.lowCoverageThreshold = lowCoverageThreshold
+        self.requiredConsecutiveSamples = max(1, requiredConsecutiveSamples)
+    }
+
+    mutating func reset() {
+        isLowCoverage = false
+        consecutiveLowCount = 0
+        consecutiveNormalCount = 0
+    }
+
+    @discardableResult
+    mutating func update(with coverage: LidarCoverageDiagnostics) -> Bool {
+        if coverage.validFraction < lowCoverageThreshold {
+            consecutiveLowCount += 1
+            consecutiveNormalCount = 0
+            if consecutiveLowCount >= requiredConsecutiveSamples {
+                isLowCoverage = true
+            }
+        } else {
+            consecutiveNormalCount += 1
+            consecutiveLowCount = 0
+            if consecutiveNormalCount >= requiredConsecutiveSamples {
+                isLowCoverage = false
+            }
+        }
+        return isLowCoverage
+    }
+}
+
 @MainActor
 final class CameraSessionCoordinator: NSObject, ObservableObject {
-    @Published var phase: CapturePipelinePhase = .idle
+    @Published var phase: CapturePipelinePhase = .idle {
+        didSet { updateLiveCoverageSamplingState() }
+    }
     @Published var probeDiagnostics: ProbeDiagnostics?
-    @Published var captureMode: CaptureMode = .sequentialHandoff
+    @Published var captureMode: CaptureMode = .sequentialHandoff {
+        didSet { updateLiveCoverageSamplingState() }
+    }
     @Published var isAEAWBLocked: Bool = false
     @Published var lockedExposure: LockedExposureMetadata?
     @Published var lockedWhiteBalance: LockedWhiteBalanceMetadata?
@@ -26,6 +67,11 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var activeCalibrationLUT: CalibrationLUT?
     @Published var batchDffProgress: BatchDffProgress?
     @Published var lastBatchDffSummary: BatchDffSummary?
+    @Published var liveLidarCoverage: LidarCoverageDiagnostics?
+    @Published var isLiveLidarLowCoverage: Bool = false
+    @Published var lastCapturedLidarCoverage: LidarCoverageDiagnostics?
+    @Published var lastCaptureLidarWarning: String?
+    @Published var isLidarFilteringEnabled: Bool = false
 
     let session = AVCaptureSession()
 
@@ -34,6 +80,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private let videoOutput = AVCaptureVideoDataOutput()
     private let depthOutput = AVCaptureDepthDataOutput()
     private let streamBuffer = StreamSyncState()
+    private var liveCoverageTracker = LiveLidarCoverageTracker()
     private var cachedMetalDffPipeline: MetalDffPipeline?
     private var batchDffTask: Task<BatchDffSummary, Never>?
     private var batchDffCancelRequested = false
@@ -427,6 +474,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             minMeters: previewBase.minMeters,
             maxMeters: previewBase.maxMeters,
             metrics: previewBase.metrics,
+            lidarCoverage: previewBase.lidarCoverage,
             reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
             memorySnapshot: previewBase.memorySnapshot,
             dffRunMetadata: runMeta
@@ -740,6 +788,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                         minMeters: previewBase.minMeters,
                         maxMeters: previewBase.maxMeters,
                         metrics: previewBase.metrics,
+                        lidarCoverage: previewBase.lidarCoverage,
                         reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
                         memorySnapshot: previewBase.memorySnapshot,
                         dffRunMetadata: runMeta
@@ -794,6 +843,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
 
         let selectedMode = captureMode
+        lastCaptureLidarWarning = nil
         let sweepDevice: AVCaptureDevice
         if selectedMode == .singleSession {
             sweepDevice = lidarDevice
@@ -1005,6 +1055,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             guard let resolvedLidar = lidarSnapshot else {
                 throw CaptureError.frameCaptureTimedOut("Missing LiDAR snapshot")
             }
+            recordCapturedLidarCoverage(resolvedLidar.coverage, isFiltered: resolvedLidar.isFiltered)
 
             // 4. Finalize Scene Bundle v1 atomically in background, then immediately release reference pixel buffer.
             phase = .writingBundle
@@ -1113,6 +1164,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let videoOutput = self.videoOutput
         let depthOutput = self.depthOutput
         let queue = self.captureQueue
+        let filteringEnabled = self.isLidarFilteringEnabled
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async { [weak self] in
@@ -1164,7 +1216,6 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                         }
                     case .lidarWithDepth:
                         if !session.outputs.contains(depthOutput) {
-                            depthOutput.isFilteringEnabled = false
                             depthOutput.alwaysDiscardsLateDepthData = true
                             depthOutput.setDelegate(self, callbackQueue: queue)
                             guard session.canAddOutput(depthOutput) else {
@@ -1173,6 +1224,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                             }
                             session.addOutput(depthOutput)
                         }
+                        depthOutput.isFilteringEnabled = filteringEnabled
                         if let depthConn = depthOutput.connection(with: .depthData) {
                             depthConn.isEnabled = true
                             depthConn.applyPortraitOrientation()
@@ -1529,6 +1581,8 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             lidarRefDims = []
         }
 
+        let coverage = DepthBufferConverter.measureCoverage(converted)
+
         return CapturedLidarSnapshot(
             depthData: converted.depthData,
             confidenceData: converted.confidenceData,
@@ -1543,8 +1597,93 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             lidarReferenceDimensions: lidarRefDims,
             referencePixelBuffer: matchedRGB.pixelBuffer,
             referenceTimestampNs: matchedRGB.timestampNs,
-            referenceIntrinsics: matchedRGB.intrinsics
+            referenceIntrinsics: matchedRGB.intrinsics,
+            coverage: coverage
         )
+    }
+
+    // MARK: - LiDAR Coverage & Diagnostic Controls
+
+    func setLidarFilteringEnabled(_ enabled: Bool) {
+        guard isLidarFilteringEnabled != enabled else { return }
+        isLidarFilteringEnabled = enabled
+        appendLog("Diagnostic LiDAR filtering toggled: isFilteringEnabled=\(enabled)")
+        let session = self.session
+        let depthOutput = self.depthOutput
+        captureQueue.async {
+            if session.outputs.contains(depthOutput) {
+                session.beginConfiguration()
+                depthOutput.isFilteringEnabled = enabled
+                session.commitConfiguration()
+            } else {
+                depthOutput.isFilteringEnabled = enabled
+            }
+        }
+    }
+
+    func applyLiveLidarCoverageSample(_ coverage: LidarCoverageDiagnostics) {
+        guard captureMode == .singleSession, phase == .ready else { return }
+        liveLidarCoverage = coverage
+        isLiveLidarLowCoverage = liveCoverageTracker.update(with: coverage)
+    }
+
+    func recordCapturedLidarCoverage(_ coverage: LidarCoverageDiagnostics, isFiltered: Bool) {
+        lastCapturedLidarCoverage = coverage
+        if let minM = coverage.minMeters, let medM = coverage.medianMeters {
+            appendLog(
+                String(
+                    format: "LiDAR coverage: %d/%d valid (%.1f%%) | min=%.2fm median=%.2fm | filtered=%@",
+                    coverage.validCount,
+                    coverage.totalCount,
+                    coverage.validPercentage,
+                    minM,
+                    medM,
+                    isFiltered ? "Y" : "N"
+                )
+            )
+        } else {
+            appendLog(
+                String(
+                    format: "LiDAR coverage: %d/%d valid (%.1f%%) | filtered=%@",
+                    coverage.validCount,
+                    coverage.totalCount,
+                    coverage.validPercentage,
+                    isFiltered ? "Y" : "N"
+                )
+            )
+        }
+
+        if coverage.isCriticallyLow {
+            let warning: String
+            if coverage.validCount == 0 {
+                warning = "Captured 0% valid LiDAR pixels (0/\(coverage.totalCount)). Targets closer than ~0.70 m or an obstructed LiDAR sensor return NaN depth. RGB stack & DfF still saved."
+            } else {
+                warning = String(
+                    format: "Low LiDAR coverage: %.1f%% (%d/%d valid px). Targets < ~0.70 m or specular/occluded surfaces return sparse edge depth only.",
+                    coverage.validPercentage,
+                    coverage.validCount,
+                    coverage.totalCount
+                )
+            }
+            lastCaptureLidarWarning = warning
+            appendLog("WARNING: \(warning)")
+        } else {
+            lastCaptureLidarWarning = nil
+        }
+    }
+
+    func dismissLastCaptureLidarWarning() {
+        lastCaptureLidarWarning = nil
+    }
+
+    private func updateLiveCoverageSamplingState() {
+        let shouldSample = (captureMode == .singleSession) && (phase == .ready)
+        streamBuffer.setLiveCoverageSamplingEnabled(shouldSample)
+        if captureMode != .singleSession {
+            liveCoverageTracker.reset()
+            liveLidarCoverage = nil
+            isLiveLidarLowCoverage = false
+        }
     }
 
     // MARK: - Helpers
@@ -1651,6 +1790,14 @@ extension CameraSessionCoordinator: AVCaptureVideoDataOutputSampleBufferDelegate
         let timestampNs = CMTimeConvertScale(timestamp, timescale: 1_000_000_000, method: .default).value
         let sample = BufferedDepthSample(depthData: depthData, timestampNs: timestampNs)
         streamBuffer.pushDepthSample(sample)
+
+        let nowUptimeNs = DispatchTime.now().uptimeNanoseconds
+        if streamBuffer.shouldSampleLiveCoverage(nowUptimeNs: nowUptimeNs, minIntervalNs: 500_000_000) {
+            let coverage = DepthBufferConverter.measureCoverage(depthData)
+            Task { @MainActor [weak self] in
+                self?.applyLiveLidarCoverageSample(coverage)
+            }
+        }
     }
 
     private nonisolated static func extractIntrinsics(from sampleBuffer: CMSampleBuffer) -> simd_float3x3? {
@@ -1694,9 +1841,28 @@ private final class StreamSyncState: @unchecked Sendable {
     private var lastDepthTimestampNs: Int64 = 0
     private var retainLatestRGB: Bool = false
     private var recentRGB: [BufferedRGBSample] = []
+    private var liveCoverageSamplingEnabled: Bool = false
+    private var lastLiveCoverageSampleUptimeNs: UInt64 = 0
 
     private var rgbWaiter: (id: UUID, minTimestampNs: Int64, continuation: CheckedContinuation<BufferedRGBSample, Error>)?
     private var depthWaiter: (id: UUID, minTimestampNs: Int64, continuation: CheckedContinuation<BufferedDepthSample, Error>)?
+
+    func setLiveCoverageSamplingEnabled(_ enabled: Bool) {
+        lock.lock()
+        liveCoverageSamplingEnabled = enabled
+        lock.unlock()
+    }
+
+    func shouldSampleLiveCoverage(nowUptimeNs: UInt64, minIntervalNs: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard liveCoverageSamplingEnabled else { return false }
+        if lastLiveCoverageSampleUptimeNs == 0 || nowUptimeNs &- lastLiveCoverageSampleUptimeNs >= minIntervalNs {
+            lastLiveCoverageSampleUptimeNs = nowUptimeNs
+            return true
+        }
+        return false
+    }
 
     var isBufferEmpty: Bool {
         lock.lock()

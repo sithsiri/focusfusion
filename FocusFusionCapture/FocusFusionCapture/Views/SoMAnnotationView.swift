@@ -275,6 +275,7 @@ struct SoMAnnotationView: View {
                 ZStack {
                     Image(uiImage: preview)
                         .resizable()
+                        .imageActions(for: preview)
                         .frame(width: imageSize.width, height: imageSize.height)
                         .position(x: imageOrigin.x + imageSize.width / 2, y: imageOrigin.y + imageSize.height / 2)
 
