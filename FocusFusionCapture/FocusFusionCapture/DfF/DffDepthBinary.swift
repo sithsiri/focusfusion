@@ -12,6 +12,7 @@ struct DffDepthValidationStats: Sendable, Equatable {
 enum DffPipelineError: LocalizedError {
     case unsupportedCalibrationSchema(String)
     case invalidCalibrationDomain
+    case calibrationUnavailableForCamera(String)
     case invalidDepthDimensions(width: Int, height: Int, count: Int)
     case invalidBinaryByteCount(expected: Int, actual: Int)
     case nonFiniteDepthValues(count: Int)
@@ -26,6 +27,8 @@ enum DffPipelineError: LocalizedError {
             return "Unsupported calibration_lut.json schema_version '\(version)'"
         case .invalidCalibrationDomain:
             return "Invalid calibration_lut.json diopter domain"
+        case .calibrationUnavailableForCamera(let cameraPosition):
+            return "No compatible calibration LUT for camera '\(cameraPosition)'. Calibrate this camera first before running DfF."
         case .invalidDepthDimensions(let width, let height, let count):
             return "Depth array count \(count) does not match \(width)x\(height)"
         case .invalidBinaryByteCount(let expected, let actual):

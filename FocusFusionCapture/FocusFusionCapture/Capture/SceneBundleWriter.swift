@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 import simd
 
 enum DeviceHardwareInfo {
-    static func current() -> DeviceMetadata {
+    static func current(cameraPosition: String? = nil) -> DeviceMetadata {
         let machineId = readMachineIdentifier()
         let modelName = humanReadableModel(for: machineId)
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
@@ -16,7 +16,8 @@ enum DeviceHardwareInfo {
             model: modelName,
             machineId: machineId,
             osVersion: osVersion,
-            ramBytes: ramBytes
+            ramBytes: ramBytes,
+            cameraPosition: cameraPosition
         )
     }
 
@@ -166,28 +167,47 @@ enum SceneBundleWriter {
             diopterRange: [Double],
             lockedExposure: LockedExposureMetadata,
             lockedWhiteBalance: LockedWhiteBalanceMetadata,
-            lidarSnapshot: CapturedLidarSnapshot
+            lidarSnapshot: CapturedLidarSnapshot?,
+            fallbackReferencePixelBuffer: CVPixelBuffer? = nil,
+            fallbackReferenceIntrinsics: simd_float3x3? = nil,
+            fallbackTimestampNs: Int64 = 0
         ) throws -> SavedSceneBundle {
             let refRGBURL = stagingURL.appendingPathComponent("rgb_reference.png")
-            let refDims = try SceneBundleWriter.encodeBGRAPixelBufferToPNG(lidarSnapshot.referencePixelBuffer, destinationURL: refRGBURL)
-            if rgbWidth == 0 {
-                rgbWidth = refDims.width
-                rgbHeight = refDims.height
+            if let refBuffer = lidarSnapshot?.referencePixelBuffer ?? fallbackReferencePixelBuffer {
+                let refDims = try SceneBundleWriter.encodeBGRAPixelBufferToPNG(refBuffer, destinationURL: refRGBURL)
+                if rgbWidth == 0 {
+                    rgbWidth = refDims.width
+                    rgbHeight = refDims.height
+                }
+            } else if let firstFrameFile = frameMetadataList.first?.file {
+                let firstURL = stagingURL.appendingPathComponent(firstFrameFile)
+                try FileManager.default.copyItem(at: firstURL, to: refRGBURL)
             }
             if rgbIntrinsicsMatrix == nil {
-                rgbIntrinsicsMatrix = lidarSnapshot.referenceIntrinsics
+                rgbIntrinsicsMatrix = lidarSnapshot?.referenceIntrinsics ?? fallbackReferenceIntrinsics
             }
 
-            let resolvedRGBMatrix = rgbIntrinsicsMatrix ?? lidarSnapshot.referenceIntrinsics ?? SceneBundleWriter.fallbackIntrinsics(width: rgbWidth, height: rgbHeight)
-            let resolvedLidarMatrix = lidarSnapshot.lidarIntrinsics ?? resolvedRGBMatrix
-            let lidarRefDims = lidarSnapshot.lidarReferenceDimensions.count == 2
-                ? lidarSnapshot.lidarReferenceDimensions
-                : [rgbWidth, rgbHeight]
+            let resolvedRGBMatrix = rgbIntrinsicsMatrix
+                ?? lidarSnapshot?.referenceIntrinsics
+                ?? fallbackReferenceIntrinsics
+                ?? SceneBundleWriter.fallbackIntrinsics(width: max(rgbWidth, 1), height: max(rgbHeight, 1))
 
-            let lidarDepthURL = stagingURL.appendingPathComponent("lidar_depth.bin")
-            let lidarConfURL = stagingURL.appendingPathComponent("lidar_confidence.bin")
-            try lidarSnapshot.depthData.write(to: lidarDepthURL, options: .atomic)
-            try lidarSnapshot.confidenceData.write(to: lidarConfURL, options: .atomic)
+            let lidarWidth = lidarSnapshot?.width ?? 0
+            let lidarHeight = lidarSnapshot?.height ?? 0
+            let resolvedLidarMatrix = lidarSnapshot?.lidarIntrinsics ?? resolvedRGBMatrix
+            let lidarRefDims: [Int]
+            if let lidarSnapshot, lidarSnapshot.lidarReferenceDimensions.count == 2 {
+                lidarRefDims = lidarSnapshot.lidarReferenceDimensions
+            } else {
+                lidarRefDims = [rgbWidth, rgbHeight]
+            }
+
+            if let lidarSnapshot {
+                let lidarDepthURL = stagingURL.appendingPathComponent("lidar_depth.bin")
+                let lidarConfURL = stagingURL.appendingPathComponent("lidar_confidence.bin")
+                try lidarSnapshot.depthData.write(to: lidarDepthURL, options: .atomic)
+                try lidarSnapshot.confidenceData.write(to: lidarConfURL, options: .atomic)
+            }
 
             let metadata = SceneBundleMetadata(
                 schemaVersion: "1.0",
@@ -205,8 +225,8 @@ enum SceneBundleWriter {
                         referenceDimensions: [rgbWidth, rgbHeight]
                     ),
                     lidar: CameraIntrinsicsMetadata(
-                        width: lidarSnapshot.width,
-                        height: lidarSnapshot.height,
+                        width: lidarWidth,
+                        height: lidarHeight,
                         matrix3x3RowMajor: CameraIntrinsicsMetadata.rowMajorArray(from: resolvedLidarMatrix),
                         referenceDimensions: lidarRefDims
                     )
@@ -222,22 +242,22 @@ enum SceneBundleWriter {
                     depthFile: "lidar_depth.bin",
                     confidenceFile: "lidar_confidence.bin",
                     referenceRgbFile: "rgb_reference.png",
-                    width: lidarSnapshot.width,
-                    height: lidarSnapshot.height,
+                    width: lidarWidth,
+                    height: lidarHeight,
                     depthDtype: "float32_le",
                     depthUnit: "meters",
                     confidenceDtype: "uint8",
                     confidenceValues: [0, 1, 2],
-                    confidenceSource: lidarSnapshot.confidenceSource,
-                    depthQuality: lidarSnapshot.depthQuality,
-                    depthAccuracy: lidarSnapshot.depthAccuracy,
-                    isFiltered: lidarSnapshot.isFiltered,
-                    timestampNs: lidarSnapshot.timestampNs,
-                    validPixelCount: lidarSnapshot.coverage.validCount,
-                    totalPixelCount: lidarSnapshot.coverage.totalCount,
-                    validFraction: lidarSnapshot.coverage.validFraction,
-                    minDepthMeters: lidarSnapshot.coverage.minMeters,
-                    medianDepthMeters: lidarSnapshot.coverage.medianMeters
+                    confidenceSource: lidarSnapshot?.confidenceSource ?? .depthDataQualityMapped,
+                    depthQuality: lidarSnapshot?.depthQuality ?? "unavailable",
+                    depthAccuracy: lidarSnapshot?.depthAccuracy ?? "unavailable",
+                    isFiltered: lidarSnapshot?.isFiltered ?? false,
+                    timestampNs: lidarSnapshot?.timestampNs ?? fallbackTimestampNs,
+                    validPixelCount: lidarSnapshot?.coverage.validCount ?? 0,
+                    totalPixelCount: lidarSnapshot?.coverage.totalCount ?? 0,
+                    validFraction: lidarSnapshot?.coverage.validFraction ?? 0.0,
+                    minDepthMeters: lidarSnapshot?.coverage.minMeters,
+                    medianDepthMeters: lidarSnapshot?.coverage.medianMeters
                 )
             )
 
@@ -328,6 +348,36 @@ enum SceneBundleWriter {
         }
 
         return bundles.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Removes a single saved scene bundle directory from disk if present.
+    static func deleteBundle(_ bundle: SavedSceneBundle) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: bundle.url.path) else { return }
+        try fm.removeItem(at: bundle.url)
+    }
+
+    /// Removes each selected bundle directory and collects per-bundle outcomes without aborting on partial failure.
+    static func deleteBundles(_ bundles: [SavedSceneBundle]) -> BundleDeletionResult {
+        var deletedIds: [String] = []
+        var failures: [BundleDeletionFailure] = []
+        deletedIds.reserveCapacity(bundles.count)
+
+        for bundle in bundles {
+            do {
+                try deleteBundle(bundle)
+                deletedIds.append(bundle.id)
+            } catch {
+                failures.append(
+                    BundleDeletionFailure(
+                        bundleId: bundle.id,
+                        message: error.localizedDescription
+                    )
+                )
+            }
+        }
+
+        return BundleDeletionResult(deletedIds: deletedIds, failures: failures)
     }
 
     @discardableResult

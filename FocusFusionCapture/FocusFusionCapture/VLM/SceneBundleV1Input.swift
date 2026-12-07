@@ -328,6 +328,170 @@ enum SoMAnnotationStore {
     }
 }
 
+enum SoMAutoMarkerGenerator {
+    struct CandidateSample {
+        let normalizedXY: [Double]
+        let lidarDepthM: Double?
+        let lidarValidCount: Int
+        let dffDepthM: Double?
+        let dffValidCount: Int
+    }
+
+    /// Deterministically picks up to `maxMarkers` well-spaced markers backed by valid LiDAR (and DfF) patches.
+    static func generateMarkers(
+        for bundle: SceneBundleV1Input,
+        maxMarkers: Int = 3,
+        patchRadius: Int = 16
+    ) -> [SoMMarker] {
+        let targetCount = max(1, maxMarkers)
+        let gridSteps = [0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80]
+        let lidarTarget = bundle.alignedLidarDepth ?? bundle.lidarDepth
+
+        var candidates: [CandidateSample] = []
+        candidates.reserveCapacity(gridSteps.count * gridSteps.count)
+        for ny in gridSteps {
+            for nx in gridSteps {
+                let xy = [nx, ny]
+                let lidarStats = lidarTarget.flatMap {
+                    DepthPatchSampler.samplePatch(
+                        in: $0,
+                        normalizedXY: xy,
+                        patchRadius: patchRadius,
+                        referenceWidth: bundle.referenceWidth,
+                        referenceHeight: bundle.referenceHeight
+                    )
+                }
+                let dffStats = bundle.dffDepth.flatMap {
+                    DepthPatchSampler.samplePatch(
+                        in: $0,
+                        normalizedXY: xy,
+                        patchRadius: patchRadius,
+                        referenceWidth: bundle.referenceWidth,
+                        referenceHeight: bundle.referenceHeight
+                    )
+                }
+                candidates.append(
+                    CandidateSample(
+                        normalizedXY: xy,
+                        lidarDepthM: lidarStats?.medianMeters,
+                        lidarValidCount: lidarStats?.validCount ?? 0,
+                        dffDepthM: dffStats?.medianMeters,
+                        dffValidCount: dffStats?.validCount ?? 0
+                    )
+                )
+            }
+        }
+
+        // Prefer candidates with solid LiDAR coverage and valid DfF depth, sorted deterministically by depth & coverage.
+        let lidarCandidates = candidates
+            .filter { $0.lidarDepthM != nil && $0.lidarValidCount >= 4 }
+            .sorted { lhs, rhs in
+                let lhsHasDff = lhs.dffDepthM != nil
+                let rhsHasDff = rhs.dffDepthM != nil
+                if lhsHasDff != rhsHasDff { return lhsHasDff }
+                if lhs.lidarValidCount != rhs.lidarValidCount { return lhs.lidarValidCount > rhs.lidarValidCount }
+                return (lhs.lidarDepthM ?? 0) < (rhs.lidarDepthM ?? 0)
+            }
+
+        var chosen: [CandidateSample] = []
+        func selectFrom(
+            _ pool: [CandidateSample],
+            minScreenDist: Double,
+            minDepthGapM: Double,
+            useLidarDepth: Bool
+        ) {
+            for cand in pool {
+                if chosen.count >= targetCount { break }
+                let cx = cand.normalizedXY[0]
+                let cy = cand.normalizedXY[1]
+                let candDepth = useLidarDepth ? cand.lidarDepthM : cand.dffDepthM
+                let tooCloseInScreen = chosen.contains { existing in
+                    let dx = existing.normalizedXY[0] - cx
+                    let dy = existing.normalizedXY[1] - cy
+                    return hypot(dx, dy) < minScreenDist
+                }
+                if tooCloseInScreen { continue }
+                if minDepthGapM > 0, let d = candDepth {
+                    let tooCloseInDepth = chosen.contains { existing in
+                        guard let ed = (useLidarDepth ? existing.lidarDepthM : existing.dffDepthM) else { return false }
+                        return abs(ed - d) < minDepthGapM
+                    }
+                    if tooCloseInDepth { continue }
+                }
+                chosen.append(cand)
+            }
+        }
+
+        // Tier 1: strong spatial + metric separation on LiDAR
+        selectFrom(lidarCandidates, minScreenDist: 0.19, minDepthGapM: 0.15, useLidarDepth: true)
+        // Tier 2: relax metric separation if the scene is relatively planar
+        if chosen.count < targetCount {
+            selectFrom(lidarCandidates, minScreenDist: 0.18, minDepthGapM: 0.05, useLidarDepth: true)
+        }
+        // Tier 3: relax spatial separation on LiDAR
+        if chosen.count < targetCount {
+            selectFrom(lidarCandidates, minScreenDist: 0.11, minDepthGapM: 0.0, useLidarDepth: true)
+        }
+
+        // Tier 4: fallback to DfF candidates (for bundles without LiDAR returns)
+        if chosen.count < targetCount {
+            let dffCandidates = candidates
+                .filter { $0.dffDepthM != nil && $0.dffValidCount >= 4 }
+                .sorted { $0.dffValidCount > $1.dffValidCount }
+            selectFrom(dffCandidates, minScreenDist: 0.18, minDepthGapM: 0.10, useLidarDepth: false)
+            if chosen.count < targetCount {
+                selectFrom(dffCandidates, minScreenDist: 0.11, minDepthGapM: 0.0, useLidarDepth: false)
+            }
+        }
+
+        // Tier 5: ultimate geometric fallback if both depth maps are empty
+        let fallbackCoords: [[Double]] = [[0.28, 0.45], [0.50, 0.55], [0.72, 0.40]]
+        for xy in fallbackCoords where chosen.count < targetCount {
+            let tooClose = chosen.contains { hypot($0.normalizedXY[0] - xy[0], $0.normalizedXY[1] - xy[1]) < 0.10 }
+            if !tooClose {
+                chosen.append(
+                    CandidateSample(
+                        normalizedXY: xy,
+                        lidarDepthM: nil,
+                        lidarValidCount: 0,
+                        dffDepthM: nil,
+                        dffValidCount: 0
+                    )
+                )
+            }
+        }
+
+        return chosen.prefix(targetCount).enumerated().map { index, sample in
+            bundle.makeMarker(
+                id: index + 1,
+                normalizedXY: sample.normalizedXY,
+                patchRadius: patchRadius
+            )
+        }
+    }
+
+    /// Loads existing `som_markers.json` when it contains at least 2 markers; otherwise generates and saves `[1]..[3]`.
+    static func loadOrCreateMarkers(
+        for bundle: SceneBundleV1Input,
+        defaultPatchRadius: Int = 16
+    ) throws -> (markers: [SoMMarker], autoGenerated: Bool) {
+        if let existing = try SoMAnnotationStore.load(from: bundle.bundleURL),
+           existing.markers.count >= 2 {
+            return (existing.markers, false)
+        }
+        let generated = generateMarkers(for: bundle, maxMarkers: 3, patchRadius: defaultPatchRadius)
+        let set = SoMAnnotationSet(
+            sceneId: bundle.sceneId,
+            referenceWidth: bundle.referenceWidth,
+            referenceHeight: bundle.referenceHeight,
+            defaultPatchRadius: defaultPatchRadius,
+            markers: generated
+        )
+        try SoMAnnotationStore.save(set, to: bundle.bundleURL)
+        return (generated, true)
+    }
+}
+
 struct SceneBundleV1Input: Sendable {
     let sceneId: String
     let bundleURL: URL

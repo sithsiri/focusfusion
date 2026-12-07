@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import gc
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from .adapters import AdapterUnavailableError, DepthAdapter, DepthPrediction
+import cv2
+import numpy as np
+
+from .adapters import AdapterUnavailableError, DepthAdapter, DepthPrediction, NeuralDfFAdapter
 from .bundle_loader import LoadedBenchmarkScene, discover_and_validate_scenes
 from .exporter import export_mono_fm_depth
 from .metrics_2d import compute_stratified_2d_metrics
@@ -159,6 +163,18 @@ def _restrict_cloud_to_rgb_fov(
     )
 
 
+def _downsample_for_plot(depth_m: np.ndarray, max_dim: int = 384) -> np.ndarray:
+    """Downsample a depth map for compact panel plotting without retaining full-res buffers."""
+    h, w = depth_m.shape[:2]
+    long_edge = max(h, w)
+    if long_edge <= max_dim:
+        return depth_m.astype(np.float32, copy=True)
+    scale = float(max_dim) / float(long_edge)
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    return cv2.resize(depth_m.astype(np.float32, copy=False), (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
 def run_benchmark(
     bundle_inputs: Sequence[str | Path],
     output_dir: str | Path,
@@ -171,12 +187,14 @@ def run_benchmark(
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
+    needs_focal_frames = any(isinstance(a, NeuralDfFAdapter) for a in adapters)
     scenes, val_errors = discover_and_validate_scenes(
         bundle_inputs,
         require_dff=cfg.require_dff,
         min_depth_m=cfg.min_depth_m,
         max_depth_m=cfg.max_depth_m,
         min_stratum_pixels=cfg.min_stratum_pixels,
+        keep_frames=needs_focal_frames,
     )
     val_err_path = write_json_payload(
         out_root / "validation_errors.json",
@@ -279,7 +297,10 @@ def run_benchmark(
                         exported_scenes.append(scene.scene_id)
 
                     all_ge1_metrics = strat_2d["conf_ge1_all"]
-                    scene_preds_map[scene.scene_id].append((pred.method, pred.depth_m, all_ge1_metrics.abs_rel))
+                    if cfg.save_scene_plots:
+                        scene_preds_map[scene.scene_id].append(
+                            (pred.method, _downsample_for_plot(pred.depth_m), all_ge1_metrics.abs_rel)
+                        )
 
                     for _stratum_name, m2d in strat_2d.items():
                         m3d = m3d_eq2 if m2d.confidence_level == "conf==2" else m3d_ge1
@@ -299,6 +320,7 @@ def run_benchmark(
         finally:
             if hasattr(adapter, "unload"):
                 adapter.unload()
+            gc.collect()
 
     for scene in scenes:
         scene_preds = scene_preds_map[scene.scene_id]

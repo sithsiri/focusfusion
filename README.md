@@ -21,38 +21,10 @@ The benchmark code supports these experiments; it does not imply that every mode
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph iOS["iOS app"]
-        CAM["AVFoundation capture<br/>RGB focal sweep + LiDAR"]
-        COORD["CameraSessionCoordinator"]
-        DFF["Metal DfF pipeline<br/>registration + focus volume"]
-        CAL["Calibration LUT"]
-        VLM["MLX on-device VLMs<br/>RGB, depth, and SoM prompts"]
-        CAM --> COORD
-        COORD --> BUNDLE
-        CAL --> DFF
-        DFF --> BUNDLE
-        BUNDLE --> VLM
-    end
-
-    BUNDLE["Scene Bundle v1<br/>metadata, RGB stack, LiDAR, derived files"]
-
-    subgraph Python["Mac/Python workflows"]
-        DFFPY["focusfusion_dff<br/>calibration, inference, LiDAR evaluation"]
-        DEPTH3D["Depth & 3D Benchmark<br/>2D/3D metrics, PLY, plots"]
-        SPATIAL["Spatial Reasoning Benchmark<br/>question suite, runners, scoring"]
-        ADAPTERS["Depth and VLM backends<br/>classical/neural DfF, monocular depth, cloud/local"]
-    end
-
-    BUNDLE -->|"share/export"| DFFPY
-    DFFPY -->|"dff_depth.bin + report"| BUNDLE
-    BUNDLE --> DEPTH3D
-    BUNDLE --> SPATIAL
-    ADAPTERS --> DEPTH3D
-    ADAPTERS --> SPATIAL
-    DEPTH3D -->|"monocular depth + metrics"| SPATIAL
-```
+<picture>
+  <source media="(min-width: 1200px)" srcset="assets/focusfusion-architecture-ultrawide.svg">
+  <img src="assets/focusfusion-architecture.svg" width="100%" alt="FocusFusion architecture">
+</picture>
 
 **Data flow:** the iOS app captures a focal sweep and paired LiDAR frame, then writes a self-contained Scene Bundle v1. The active calibration LUT maps on-device focus estimates to metric depth; the Swift/Metal DfF pipeline or Python implementation produces `dff_depth.bin`, while LiDAR remains the evaluation reference rather than an inference input. Saved bundles can also feed SoM annotations and on-device VLM runs.
 

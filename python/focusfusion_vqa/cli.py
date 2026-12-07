@@ -95,6 +95,7 @@ def _cmd_run_cloud(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             max_concurrency=args.concurrency,
             use_json_mode=not args.no_json_mode,
+            reasoning_effort=args.reasoning_effort,
         ),
     )
     ab_cfg = AblationConfig(
@@ -221,6 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cloud.add_argument("--max-long-edge", type=int, default=896)
     p_cloud.add_argument("--single-image", action="store_true")
     p_cloud.add_argument("--no-json-mode", action="store_true")
+    p_cloud.add_argument("--reasoning-effort", choices=["minimal", "low", "medium", "high"], default=None)
     p_cloud.add_argument("--include-rejected", action="store_true")
     p_cloud.set_defaults(func=_cmd_run_cloud)
 

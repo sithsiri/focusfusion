@@ -1,0 +1,34 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif","fontSize":"18px","primaryTextColor":"#132238","lineColor":"#60758A","clusterBkg":"#F5F8FB","clusterBorder":"#CBD6E0","edgeLabelBackground":"#FFFFFF","mainBkg":"#FFFFFF"},"flowchart":{"htmlLabels":true,"curve":"basis","nodeSpacing":46,"rankSpacing":70}}}%%
+flowchart LR
+    subgraph CAPTURE["ON-DEVICE CAPTURE"]
+        CAM["AVFoundation capture<br/><b>RGB focal sweep + LiDAR</b>"]
+        COORD["Camera session coordinator"]
+        CAM --> COORD
+    end
+
+    subgraph IOS["iOS PROCESSING"]
+        CAL["Calibration LUT"]
+        DFF["Metal DfF pipeline<br/><b>registration + focus volume</b>"]
+        VLM["On-device VLM<br/><b>RGB / depth / SoM prompts</b>"]
+        CAL --> DFF
+    end
+
+    BUNDLE["<b>Scene Bundle v1</b><br/>metadata · RGB stack · LiDAR · derived files"]
+
+    subgraph PYTHON["PYTHON WORKFLOWS"]
+        DFFPY["<b>focusfusion_dff</b><br/>calibration · inference · LiDAR evaluation"]
+        ADAPTERS["<b>Depth + VLM backends</b><br/>classical/neural DfF · monocular depth · cloud/local"]
+        DEPTH3D["<b>Depth &amp; 3D Benchmark</b><br/>2D/3D metrics · PLY · plots"]
+        SPATIAL["<b>Spatial Reasoning Benchmark</b><br/>question suite · runners · scoring"]
+    end
+
+    COORD --> BUNDLE
+    DFF --> BUNDLE
+    BUNDLE --> VLM
+    BUNDLE -->|"share / export"| DFFPY
+    DFFPY -->|"dff_depth.bin + report"| BUNDLE
+    BUNDLE --> DEPTH3D
+    BUNDLE --> SPATIAL
+    ADAPTERS --> DEPTH3D
+    ADAPTERS --> SPATIAL
+    DEPTH3D -->|"depth exports + metrics"| SPATIAL

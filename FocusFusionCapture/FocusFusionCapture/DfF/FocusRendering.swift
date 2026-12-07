@@ -76,7 +76,7 @@ enum FocusRenderingLoader {
               cgRef.height == metadata.intrinsics.rgb.referenceDimensions[1] else {
             throw FocusRenderingError.invalid("reference image dimensions disagree with metadata.json")
         }
-        guard fullDepth.contains(where: { $0.isFinite && (0.1...20).contains($0) }) else {
+        guard fullDepth.contains(where: { $0.isFinite && $0 >= 0.1 }) else {
             throw FocusRenderingError.invalid("dff_depth.bin has no valid metric depth samples")
         }
         let workW = min(320, cgRef.width), workH = min(320, cgRef.height)
@@ -195,7 +195,7 @@ enum FocusImageRenderer {
         let ex=min(max(Int(point.x / imageSize.width * CGFloat(inputs.evidenceWidth)),0),inputs.evidenceWidth-1)
         let ey=min(max(Int(point.y / imageSize.height * CGFloat(inputs.evidenceHeight)),0),inputs.evidenceHeight-1)
         let evidenceIndex=ey*inputs.evidenceWidth+ex
-        guard inputs.depth.indices.contains(i), inputs.depth[i].isFinite, (0.1...20).contains(inputs.depth[i]),
+        guard inputs.depth.indices.contains(i), inputs.depth[i].isFinite, inputs.depth[i] >= 0.1,
               inputs.focusEvidence.indices.contains(evidenceIndex), inputs.focusEvidence[evidenceIndex] >= 0.01 else { return nil }
         return inputs.depth[i]
     }
@@ -320,7 +320,8 @@ enum FocusImageRenderer {
                 var sums = [Int](repeating: 0, count: 3), count = 0
                 for yy in max(0,y-radius)...min(h-1,y+radius) { for xx in max(0,x-radius)...min(w-1,x+radius) {
                     let j = (yy*w+xx)*4
-                    if depth[yy*w+xx].isFinite && abs(depth[yy*w+xx]-d) < max(0.08, d*0.04) {
+                    let neighborD = depth[yy*w+xx]
+                    if neighborD.isFinite && ((d > 1000.0 && neighborD > 1000.0) || abs(neighborD - d) < max(0.08, d * 0.04)) {
                         for c in 0..<3 { sums[c] += Int(chosen[j+c]) }; count += 1
                     }
                 }}
@@ -349,7 +350,9 @@ enum FocusImageRenderer {
     private static func luminance(_ b:[UInt8],_ i:Int)->Float { let p=i*4; return 0.2126*Float(b[p])+0.7152*Float(b[p+1])+0.0722*Float(b[p+2]) }
     private static func sameSurface(_ center: Float, _ neighbor: Float) -> Bool {
         guard center.isFinite, center > 0 else { return true }
-        return neighbor.isFinite && neighbor > 0 && abs(neighbor-center) <= max(0.08, center*0.04)
+        guard neighbor.isFinite, neighbor > 0 else { return false }
+        if center > 1000.0 && neighbor > 1000.0 { return true }
+        return abs(neighbor-center) <= max(0.08, center*0.04)
     }
     private static func pixelLuma(_ pixels: UnsafePointer<UInt8>,_ p:Int)->Float {
         0.2126*Float(pixels[p])+0.7152*Float(pixels[p+1])+0.0722*Float(pixels[p+2])

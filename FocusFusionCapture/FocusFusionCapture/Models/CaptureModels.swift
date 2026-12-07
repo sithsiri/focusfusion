@@ -147,6 +147,19 @@ struct SavedSceneBundle: Identifiable, Equatable, Sendable {
     let frameCount: Int?
 }
 
+struct BundleDeletionFailure: Identifiable, Equatable, Sendable {
+    var id: String { bundleId }
+    let bundleId: String
+    let message: String
+}
+
+struct BundleDeletionResult: Equatable, Sendable {
+    let deletedIds: [String]
+    let failures: [BundleDeletionFailure]
+
+    var allSucceeded: Bool { failures.isEmpty }
+}
+
 struct BatchDffProgress: Sendable, Equatable {
     let completed: Int
     let total: Int

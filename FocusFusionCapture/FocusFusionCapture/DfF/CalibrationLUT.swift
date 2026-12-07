@@ -301,6 +301,9 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         let c = Float(coefficients.c)
         let invD = a * u + b + c * u * u
         let clampedInvD = min(max(invD, Float(domain.minDiopter)), Float(domain.maxDiopter))
+        if clampedInvD <= 0.0 {
+            return Float.greatestFiniteMagnitude
+        }
         return 1.0 / clampedInvD
     }
 
@@ -347,7 +350,7 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         let maxDiopter = min(domain.maxDiopter, max(invDMin, invDMax))
         guard minDiopter.isFinite,
               maxDiopter.isFinite,
-              minDiopter > 0,
+              minDiopter >= 0,
               minDiopter < maxDiopter else {
             return nil
         }
@@ -388,7 +391,9 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         guard lut.schemaVersion == "1.0" else {
             throw DffPipelineError.unsupportedCalibrationSchema(lut.schemaVersion)
         }
-        guard lut.domain.minDiopter > 0, lut.domain.maxDiopter >= lut.domain.minDiopter else {
+        guard lut.domain.minDiopter >= 0,
+              lut.domain.maxDiopter > 0,
+              lut.domain.maxDiopter >= lut.domain.minDiopter else {
             throw DffPipelineError.invalidCalibrationDomain
         }
         return lut
@@ -408,20 +413,39 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
 
     static let activeFileName = "calibration_lut.json"
 
-    static func userOverrideURL(in directory: URL = SceneBundleWriter.documentsDirectory()) -> URL {
+    static func legacyUserOverrideURL(in directory: URL = SceneBundleWriter.documentsDirectory()) -> URL {
         directory.appendingPathComponent(activeFileName, isDirectory: false)
     }
 
-    static func loadUserOverride(in directory: URL = SceneBundleWriter.documentsDirectory()) -> CalibrationLUT? {
-        let url = userOverrideURL(in: directory)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return nil
+    static func userOverrideURL(
+        for cameraPosition: String = "back_wide",
+        in directory: URL = SceneBundleWriter.documentsDirectory()
+    ) -> URL {
+        let sanitized = cameraPosition
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        return directory.appendingPathComponent("calibration_lut_\(sanitized).json", isDirectory: false)
+    }
+
+    static func loadUserOverride(
+        for cameraPosition: String = "back_wide",
+        in directory: URL = SceneBundleWriter.documentsDirectory()
+    ) -> CalibrationLUT? {
+        let url = userOverrideURL(for: cameraPosition, in: directory)
+        if FileManager.default.fileExists(atPath: url.path) {
+            return try? load(from: url)
         }
-        return try? load(from: url)
+        if cameraPosition == "back_wide" {
+            let legacyURL = legacyUserOverrideURL(in: directory)
+            if FileManager.default.fileExists(atPath: legacyURL.path) {
+                return try? load(from: legacyURL)
+            }
+        }
+        return nil
     }
 
     static func loadActive(overrideDirectory: URL = SceneBundleWriter.documentsDirectory()) -> CalibrationLUT? {
-        loadUserOverride(in: overrideDirectory) ?? loadBundledDefault()
+        loadUserOverride(for: "back_wide", in: overrideDirectory) ?? loadBundledDefault()
     }
 
     static func loadActive(
@@ -429,7 +453,7 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         cameraPosition: String = "back_wide",
         overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
     ) -> CalibrationLUT? {
-        if let userLUT = loadUserOverride(in: overrideDirectory),
+        if let userLUT = loadUserOverride(for: cameraPosition, in: overrideDirectory),
            userLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
             return userLUT
         }
@@ -445,7 +469,7 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
         cameraPosition: String = "back_wide",
         overrideDirectory: URL = SceneBundleWriter.documentsDirectory()
     ) -> CalibrationSource {
-        if let userLUT = loadUserOverride(in: overrideDirectory),
+        if let userLUT = loadUserOverride(for: cameraPosition, in: overrideDirectory),
            userLUT.isCompatible(machineId: machineId, cameraPosition: cameraPosition) {
             return .userOverride
         }
@@ -474,16 +498,25 @@ struct CalibrationLUT: Codable, Sendable, Equatable {
             throw DffPipelineError.invalidCalibrationDomain
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let dest = userOverrideURL(in: directory)
+        let dest = userOverrideURL(for: lut.cameraPosition, in: directory)
         let data = try lut.exportData()
         try data.write(to: dest, options: .atomic)
         return dest
     }
 
-    static func resetActive(in directory: URL = SceneBundleWriter.documentsDirectory()) throws {
-        let url = userOverrideURL(in: directory)
+    static func resetActive(
+        for cameraPosition: String = "back_wide",
+        in directory: URL = SceneBundleWriter.documentsDirectory()
+    ) throws {
+        let url = userOverrideURL(for: cameraPosition, in: directory)
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
+        }
+        if cameraPosition == "back_wide" {
+            let legacyURL = legacyUserOverrideURL(in: directory)
+            if FileManager.default.fileExists(atPath: legacyURL.path) {
+                try FileManager.default.removeItem(at: legacyURL)
+            }
         }
     }
 }

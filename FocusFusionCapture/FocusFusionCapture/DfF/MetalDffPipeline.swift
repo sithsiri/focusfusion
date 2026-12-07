@@ -1000,7 +1000,7 @@ final class MetalDffPipeline {
             c: Float(lut.coefficients.c),
             uMin: Float(lut.domain.uMin),
             uMax: Float(lut.domain.uMax),
-            minDiopter: Float(lut.domain.minDiopter),
+            minDiopter: Float(max(lut.domain.minDiopter, 0.0)),
             maxDiopter: Float(lut.domain.maxDiopter)
         )
         enc.setComputePipelineState(evaluateLutPSO)
@@ -1071,16 +1071,17 @@ final class MetalDffPipeline {
             )
         }
 
+        let resolvedCameraPosition = metadata.device.cameraPosition ?? cameraPosition
         let resolvedLUT: CalibrationLUT
         if let lut {
             resolvedLUT = lut
         } else {
             guard let active = CalibrationLUT.loadActive(
                 machineId: metadata.device.machineId,
-                cameraPosition: cameraPosition,
+                cameraPosition: resolvedCameraPosition,
                 overrideDirectory: overrideDirectory
             ) else {
-                throw DffPipelineError.invalidCalibrationDomain
+                throw DffPipelineError.calibrationUnavailableForCamera(resolvedCameraPosition)
             }
             resolvedLUT = active
         }

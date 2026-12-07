@@ -12,6 +12,7 @@ struct ContentView: View {
     @StateObject private var coordinator = CameraSessionCoordinator()
     @State private var showBundleSheet = false
     @State private var showCalibrationSheet = false
+    @State private var showSweepSettingsSheet = false
     @State private var showLogsSheet = false
     @State private var showDepthSheet = false
     @State private var somBundle: SavedSceneBundle?
@@ -72,6 +73,10 @@ struct ContentView: View {
         .sheet(isPresented: $showCalibrationSheet) {
             FocusCalibrationView(coordinator: coordinator)
         }
+        .sheet(isPresented: $showSweepSettingsSheet) {
+            SweepSettingsSheet(coordinator: coordinator)
+                .presentationDetents([.medium, .large])
+        }
         .sheet(item: $somBundle) { bundle in
             SoMAnnotationView(
                 bundleURL: bundle.url,
@@ -99,7 +104,7 @@ struct ContentView: View {
                 DepthComparisonView(
                     package: preview,
                     bundleURL: targetBundle?.url,
-                    isBusy: coordinator.phase.isBusy || coordinator.isBatchDffRunning,
+                    isBusy: coordinator.phase.isBusy || coordinator.isBatchDffRunning || coordinator.isBatchVQARunning,
                     onRerunDff: targetBundle.map { bundle in
                         { try await coordinator.computeDepthPreview(for: bundle, forceRerun: true) }
                     },
@@ -335,17 +340,40 @@ struct ContentView: View {
         .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var sweepSummaryLabel: String {
+        let cameraLabel = coordinator.selectedCamera?.displayName ?? "Back Wide"
+        let farText = coordinator.farDiopter <= 0.001 ? "∞" : String(format: "%.1f D", coordinator.farDiopter)
+        let rangeText = coordinator.activeCalibrationLUT != nil
+            ? String(format: "%.1f D–%@", coordinator.nearDiopter, farText)
+            : "0–1 u"
+        return "\(cameraLabel) · \(coordinator.frameCount)f · \(rangeText)"
+    }
+
     private var controlsPanel: some View {
         VStack(spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
+                Button {
+                    showSweepSettingsSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                        Text(sweepSummaryLabel)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                }
+                .disabled(coordinator.phase.isBusy)
+
+                Spacer(minLength: 4)
+
                 Stepper(
+                    "",
                     value: $coordinator.frameCount,
                     in: DiopterSchedule.minFrameCount...DiopterSchedule.maxFrameCount
-                ) {
-                    Text("Frames: \(coordinator.frameCount) (\(String(format: "%.1f–%.1f D", coordinator.nearDiopter, coordinator.farDiopter)))")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white)
-                }
+                )
+                .labelsHidden()
                 .disabled(coordinator.phase.isBusy)
             }
             .padding(.horizontal, 12)
@@ -494,6 +522,162 @@ struct ContentView: View {
             )
         } else {
             somBundle = bundle
+        }
+    }
+}
+
+private struct SweepSettingsSheet: View {
+    @ObservedObject var coordinator: CameraSessionCoordinator
+    @Environment(\.dismiss) private var dismiss
+
+    private var calibratedRange: ClosedRange<Double> {
+        coordinator.calibratedDiopterRange ?? (0.0...4.0)
+    }
+
+    private var minAllowedFar: Double {
+        max(0.0, calibratedRange.lowerBound)
+    }
+
+    private var maxAllowedNear: Double {
+        max(minAllowedFar + 0.2, calibratedRange.upperBound)
+    }
+
+    private func formatDiopterAndMeters(_ d: Double) -> String {
+        if d <= 0.001 {
+            return "0.0 D (∞)"
+        }
+        return String(format: "%.1f D (%.2f m)", d, 1.0 / d)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Camera") {
+                    if coordinator.availableCameras.isEmpty {
+                        Text("Back Wide (LiDAR)")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(coordinator.availableCameras) { cam in
+                            let lutSource = CalibrationLUT.activeSource(
+                                machineId: DeviceHardwareInfo.readMachineIdentifier(),
+                                cameraPosition: cam.cameraPosition
+                            )
+                            Button {
+                                coordinator.selectCamera(id: cam.id)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cam.displayName)
+                                            .foregroundStyle(.primary)
+                                        HStack(spacing: 6) {
+                                            if cam.supportsLiDAR {
+                                                Text("LiDAR")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(.blue.opacity(0.15), in: Capsule())
+                                                    .foregroundStyle(.blue)
+                                            }
+                                            Text(lutSource == .none ? "No LUT (DfF gated)" : "LUT: \(lutSource.displayLabel)")
+                                                .font(.caption2)
+                                                .foregroundStyle(lutSource == .none ? .orange : .green)
+                                        }
+                                    }
+                                    Spacer()
+                                    if cam.id == coordinator.selectedCamera?.id {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(.tint)
+                                    }
+                                }
+                            }
+                            .disabled(coordinator.phase.isBusy)
+                        }
+                    }
+                }
+
+                Section("Focal Stack") {
+                    Stepper(
+                        "Frames: \(coordinator.frameCount)",
+                        value: $coordinator.frameCount,
+                        in: DiopterSchedule.minFrameCount...DiopterSchedule.maxFrameCount
+                    )
+                    .disabled(coordinator.phase.isBusy)
+                }
+
+                Section("Focal Range") {
+                    if coordinator.activeCalibrationLUT == nil {
+                        Text("This camera has no compatible CalibrationLUT yet. Captures will sweep uniform lens positions [0.0–1.0] for RGB/All-in-Focus; calibrate this camera before running DfF.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Near Bound")
+                                Spacer()
+                                Text(formatDiopterAndMeters(coordinator.nearDiopter))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { min(max(coordinator.nearDiopter, coordinator.farDiopter + 0.1), maxAllowedNear) },
+                                    set: { coordinator.nearDiopter = ($0 * 10).rounded() / 10 }
+                                ),
+                                in: min(coordinator.farDiopter + 0.1, maxAllowedNear)...maxAllowedNear,
+                                step: 0.1
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Far Bound")
+                                Spacer()
+                                Text(formatDiopterAndMeters(coordinator.farDiopter))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { min(max(coordinator.farDiopter, minAllowedFar), max(minAllowedFar, coordinator.nearDiopter - 0.1)) },
+                                    set: { coordinator.farDiopter = ($0 * 10).rounded() / 10 }
+                                ),
+                                in: minAllowedFar...max(minAllowedFar + 0.1, coordinator.nearDiopter - 0.1),
+                                step: 0.1
+                            )
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("Full to ∞") {
+                                coordinator.nearDiopter = min(4.0, maxAllowedNear)
+                                coordinator.farDiopter = minAllowedFar
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Room to ∞") {
+                                coordinator.nearDiopter = min(2.0, maxAllowedNear)
+                                coordinator.farDiopter = minAllowedFar
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Tabletop") {
+                                coordinator.nearDiopter = min(4.0, maxAllowedNear)
+                                coordinator.farDiopter = max(0.5, minAllowedFar)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Sweep & Camera")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

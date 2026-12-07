@@ -206,6 +206,6 @@ def test_real_captured_bundles_load_in_track_b() -> None:
         pytest.skip("No valid captured bundles found")
     assert len(errors) == 0
     for s in scenes:
-        assert s.rgb_shape == (1170, 1560)
-        assert s.dff_depth_m is not None and s.dff_depth_m.shape == (1170, 1560)
+        assert s.rgb_shape in {(1170, 1560), (1560, 1170)}
+        assert s.dff_depth_m is not None and s.dff_depth_m.shape == s.rgb_shape
         assert s.masks.counts["conf_ge1_all"] > 0

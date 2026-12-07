@@ -47,19 +47,29 @@ The system SHALL fit a reciprocal-distance (`1/d`) metric calibration curve mapp
 - **THEN** the system extracts focus-peak `lensPosition`, confidence, and boundary flags from the DfF pipeline, fits a linear focus-breathing scale prior `s(u) = slope * u + intercept` from valid registered frame warps, fits both a forward-unbiased affine `1/d` curve (`c = 0`) and a regularized quadratic `1/d` curve (`a*u + b + c*u^2`), verifies strict negative monotonicity (`d(1/d)/du < 0`) across the calibrated `lensPosition` interval, and reports `R^2` in diopters, `RMSE_D`, `RMSE_m`, `AbsRel`, raw and balanced sample counts, calibrated usable `lensPosition` and diopter coverage, and the monotonicity check result
 
 ### Requirement: Standalone Metric DfF Depth Export
-At inference time, the system MUST map continuous `lensPosition` estimates to metric depth in meters using the active compatible `CalibrationLUT` (`Documents/calibration_lut.json` when present and compatible with `(machineId, cameraPosition)`, otherwise the bundled `Resources/calibration_lut.json`) without requiring LiDAR input, and SHALL export `dff_depth.bin` as a float32 meter array aligned to the reference RGB frame.
+At inference time, the system MUST map continuous `lensPosition` estimates to metric depth in meters using the active compatible `CalibrationLUT` for the bundle's `(machineId, cameraPosition)` (`Documents/calibration_lut_<cameraPosition>.json` or legacy `Documents/calibration_lut.json` for `back_wide` when present and compatible, otherwise `Resources/calibration_lut.json`) without requiring LiDAR input, and SHALL export `dff_depth.bin` as a float32 meter array aligned to the reference RGB frame. When a bundle's `cameraPosition` lacks a compatible `CalibrationLUT`, the system MUST reject DfF depth execution and instruct the user to calibrate that camera first. When the evaluated reciprocal distance is `<= 0.0 D` (optical infinity), the system SHALL upsample in diopter space before depth conversion and export `Float.greatestFiniteMagnitude` without division-by-zero or neighbor bleed.
 
 #### Scenario: Inference produces dff_depth.bin without LiDAR
-- **WHEN** a compatible `calibration_lut.json` is loaded for the active camera lens and a focal stack is processed
+- **WHEN** a compatible `CalibrationLUT` is loaded for the active camera lens and a focal stack is processed
 - **THEN** the system outputs `dff_depth.bin` containing row-major float32 depth values in meters aligned to the reference RGB frame without reading `lidar_depth.bin`
 
 #### Scenario: MetalDffPipeline automatically uses active user calibration when compatible
-- **WHEN** `Documents/calibration_lut.json` exists and matches the bundle's `(machineId, cameraPosition)` and `MetalDffPipeline` runs without an explicit override LUT
+- **WHEN** a per-camera user override (`Documents/calibration_lut_<cameraPosition>.json` or legacy `Documents/calibration_lut.json` for `back_wide`) exists and matches the bundle's `(machineId, cameraPosition)` and `MetalDffPipeline` runs without an explicit override LUT
 - **THEN** `MetalDffPipeline` automatically evaluates the user-calibrated LUT instead of the bundled default
 
 #### Scenario: Incompatible or corrupt user calibration falls back to bundled default
-- **WHEN** `Documents/calibration_lut.json` is corrupt or targets a different `(machineId, cameraPosition)` than the active camera or bundle
+- **WHEN** a user override LUT is corrupt or targets a different `(machineId, cameraPosition)` than the active camera or bundle
 - **THEN** the system ignores the incompatible user override and falls back to the bundled `calibration_lut.json` if compatible, or reports an incompatible/missing calibration error
+
+#### Scenario: Compatible LUT exports metric depth including infinity pixels
+- **GIVEN** a bundle captured with a `cameraPosition` that has a compatible `CalibrationLUT` whose `minDiopter >= 0.0`
+- **WHEN** `MetalDffPipeline` evaluates `lensPosition -> invD -> meters`
+- **THEN** upsampling occurs in diopter space before `1 / invD` conversion, pixels with `invD <= 0.0` map to `Float.greatestFiniteMagnitude` without `NaN` or bilinear bleed into finite neighbors, and `dff_depth.bin` is exported as `Float32` meters
+
+#### Scenario: Missing LUT for bundle camera gates DfF execution
+- **GIVEN** a saved Scene Bundle v1 captured with a camera whose `(machineId, cameraPosition)` has no compatible `CalibrationLUT`
+- **WHEN** the user attempts to run or rerun Classical DfF on that bundle
+- **THEN** the system declines to run DfF depth reconstruction and surfaces a clear message prompting the user to create/activate a `CalibrationLUT` for that camera first (while still allowing all-in-focus / refocus rendering)
 
 ### Requirement: Python Prototype and On-Device Swift/Metal Parity
 The classical DfF reconstruction and metric calibration pipeline SHALL first be validated in a Python prototype on exported Scene Bundle v1 datasets and then implemented on-device in Swift using Metal compute shaders and Accelerate, completing on-device reconstruction within 500 ms (target 250-500 ms) on iPhone 13 Pro.
@@ -95,11 +105,11 @@ Immediately after `dff_depth.bin` and its derived preview/metrics are computed o
 - **THEN** all focal-stack `CVPixelBuffer`s, aligned frame textures, and 3D focus cost-volume buffers are deallocated so resident memory returns near pre-stack baseline
 
 ### Requirement: Calibrated Focal Sweep Scheduling
-The system MUST schedule inference samples within the active compatible calibration's usable lens-position interval, without extrapolation. The default stack SHALL contain 24 frames; supported sizes range from 10 to 24 frames. Calibration captures SHALL also support uniform sweeps across the lens actuator range without an existing `CalibrationLUT`.
+The system MUST schedule inference samples within the active compatible calibration's usable lens-position interval, without extrapolation, allowing `farDiopter` down to `0.0 D` (optical infinity) when `0.0 D` lies within the calibrated actuator domain `[u_min, u_max]`. The default stack SHALL contain 24 frames; supported sizes range from 10 to 24 frames. Calibration captures and uncalibrated camera sweeps SHALL also support uniform sweeps across the lens actuator range without an existing `CalibrationLUT`.
 
 #### Scenario: Room-range sweep uses the calibrated lens interval
-- **WHEN** a user requests a distance range covered by the active compatible camera calibration
-- **THEN** the system resolves `CalibrationLUT.loadActive(machineId:cameraPosition:)`, maps samples uniformly in reciprocal distance to monotonic lens positions inside the calibrated interval, and captures the configured number of frames without spending steps outside the requested range
+- **WHEN** a user requests a distance range covered by the active compatible camera calibration (including `farDiopter = 0.0 D` when `lensPosition(forDiopter: 0.0)` is within `[u_min, u_max]`)
+- **THEN** the system resolves `CalibrationLUT.loadActive(machineId:cameraPosition:)`, maps samples uniformly in reciprocal distance to monotonic lens positions inside the calibrated interval, and captures the configured number of frames without spending steps outside the requested range and without division by zero
 
 #### Scenario: Requested range exceeds calibrated coverage
 - **WHEN** a requested distance range cannot be represented within the active camera's calibrated lens-position interval
@@ -111,7 +121,7 @@ The system MUST schedule inference samples within the active compatible calibrat
 
 #### Scenario: Calibration capture sweeps lens positions without an existing LUT
 - **WHEN** the user initiates a calibration scene capture on a device with no compatible `CalibrationLUT` (or while recalibrating from scratch)
-- **THEN** the system schedules a uniform sweep across the lens-position domain `[0.0, 1.0]` with motion-limited exposure and locked AE/AWB, captures the paired LiDAR + reference RGB snapshot, and saves a valid `Scene Bundle v1`
+- **THEN** the system schedules a uniform sweep across the lens-position domain `[0.0, 1.0]` with motion-limited exposure and locked AE/AWB, captures the paired LiDAR + reference RGB snapshot when available, and saves a valid `Scene Bundle v1`
 
 ### Requirement: Motion-Limited Focal Sweep Exposure
 During a focal sweep, the system MUST lock exposure at 1/60 second or faster when supported by the active camera, keep ISO within the camera's supported range, and record the actual exposure used for every frame.
@@ -184,19 +194,19 @@ The iOS app SHALL provide an in-app Focus Calibration workflow accessible direct
 - **THEN** the calibration workflow summarizes valid sample counts across Near (`1.0–1.4 D`, i.e., `~0.70–1.0 m`), Mid (`0.5–1.0 D`), and Far (`0.2–0.5 D`) distance bands (and highlights when a captured bundle yielded insufficient valid LiDAR pixels) so the user can capture missing depth ranges before fitting or proceed with fitting
 
 ### Requirement: Active Calibration Storage, Preview, Export, and Reset
-The system SHALL support previewing candidate calibration fit diagnostics and depth reconstruction results before activation, activating a calibrated `CalibrationLUT` in `Documents/calibration_lut.json` so `CalibrationLUT.loadActive()` overrides the bundled `Resources/calibration_lut.json`, exporting/sharing the active or candidate `calibration_lut.json`, and resetting back to the bundled default LUT.
+The system SHALL support previewing candidate calibration fit diagnostics and depth reconstruction results before activation, activating a calibrated `CalibrationLUT` per `cameraPosition` in `Documents/calibration_lut_<cameraPosition>.json` (preserving `Documents/calibration_lut.json` as fallback for `back_wide`) so `CalibrationLUT.loadActive(machineId:cameraPosition:)` overrides any bundled default without overwriting other cameras' LUTs, exporting/sharing the active or candidate LUT, and resetting back to the bundled default LUT (or removing the override when no bundled LUT exists for that camera).
 
 #### Scenario: User previews and activates a newly calibrated LUT
-- **WHEN** on-device fitting completes and the user selects a monotonic fit (`affine_inv_depth` or `quadratic_inv_depth`) and taps Activate
-- **THEN** the system atomically writes `Documents/calibration_lut.json`, `CalibrationLUT.loadActive(machineId:cameraPosition:)` returns the newly activated LUT, and subsequent focal-sweep captures and DfF reconstructions use it automatically
+- **WHEN** on-device fitting completes for a `cameraPosition` and the user selects a monotonic fit (`affine_inv_depth` or `quadratic_inv_depth`) and taps Activate
+- **THEN** the system atomically writes `Documents/calibration_lut_<cameraPosition>.json`, `CalibrationLUT.loadActive(machineId:cameraPosition:)` returns the newly activated LUT without disturbing other cameras' overrides, and subsequent focal-sweep captures and DfF reconstructions for that camera use it automatically
 
 #### Scenario: User previews candidate LUT against a saved bundle before activating
 - **WHEN** the user requests a preview comparison on a calibration or saved bundle using the newly fitted candidate LUT
-- **THEN** the app computes DfF depth and error metrics (`AbsRel`, `RMSE_m`) with the candidate LUT without overwriting `Documents/calibration_lut.json` until the user explicitly activates it
+- **THEN** the app computes DfF depth and error metrics (`AbsRel`, `RMSE_m`) with the candidate LUT without overwriting the stored override until the user explicitly activates it
 
 #### Scenario: User exports or resets the active calibration
-- **WHEN** the user chooses Export LUT or Reset to Bundled Default
-- **THEN** Export opens the iOS share sheet with the serialized `calibration_lut.json` file, and Reset deletes `Documents/calibration_lut.json` so `CalibrationLUT.loadActive()` reverts to the bundled `Resources/calibration_lut.json`
+- **WHEN** the user chooses Export LUT or Reset to Bundled Default for the active camera
+- **THEN** Export opens the iOS share sheet with the serialized LUT file, and Reset deletes the per-camera override (and legacy `Documents/calibration_lut.json` for `back_wide`) so `CalibrationLUT.loadActive(machineId:cameraPosition:)` reverts to the bundled default or `nil`
 
 ### Requirement: Low-LiDAR-Coverage Banner in Depth Comparison and Bundle List
 When a Scene Bundle v1 has `0%` or critically low (`< 5%`) valid finite LiDAR pixels, `DepthComparisonView` and `BundleListView` SHALL explicitly surface the observed LiDAR valid-pixel coverage percentage and cause guidance (minimum `~0.70 m` LiDAR range or occluded/reflective surface) instead of showing only a black depth image or silently omitting metrics.

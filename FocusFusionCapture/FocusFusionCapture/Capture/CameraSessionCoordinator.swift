@@ -43,12 +43,19 @@ struct LiveLidarCoverageTracker: Sendable, Equatable {
     }
 }
 
+struct SelectableCamera: Identifiable, Equatable, Sendable {
+    let id: String
+    let cameraPosition: String
+    let displayName: String
+    let supportsLiDAR: Bool
+}
+
 @MainActor
 final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var phase: CapturePipelinePhase = .idle {
         didSet {
             updateLiveCoverageSamplingState()
-            if hasStarted && !phase.isBusy && !isBatchDffRunning {
+            if hasStarted && !phase.isBusy && !isBatchDffRunning && !isBatchVQARunning {
                 schedulePreviewSync()
             }
         }
@@ -70,8 +77,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var logMessages: [String] = []
     @Published var activeCalibrationSource: CalibrationSource = .none
     @Published var activeCalibrationLUT: CalibrationLUT?
+    @Published var availableCameras: [SelectableCamera] = []
+    @Published var selectedCameraId: String = ""
     @Published var batchDffProgress: BatchDffProgress?
     @Published var lastBatchDffSummary: BatchDffSummary?
+    @Published var batchVQAProgress: BatchVQAProgress?
+    @Published var lastBatchVQASummary: BatchVQASummary?
     @Published var liveLidarCoverage: LidarCoverageDiagnostics?
     @Published var isLiveLidarLowCoverage: Bool = false
     @Published var lastCapturedLidarCoverage: LidarCoverageDiagnostics?
@@ -90,6 +101,8 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private var cachedMetalDffPipeline: MetalDffPipeline?
     private var batchDffTask: Task<BatchDffSummary, Never>?
     private var batchDffCancelRequested = false
+    private var batchVQATask: Task<BatchVQASummary, Never>?
+    private var batchVQACancelRequested = false
     private(set) var previewPauseReasons: Set<String> = []
     private var previewSyncTask: Task<Void, Never>?
     private let previewSessionControllerOverride: PreviewSessionController?
@@ -104,6 +117,10 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         batchDffTask != nil
     }
 
+    var isBatchVQARunning: Bool {
+        batchVQATask != nil
+    }
+
     private func getOrCreateMetalDffPipeline() -> MetalDffPipeline? {
         if cachedMetalDffPipeline == nil {
             cachedMetalDffPipeline = try? MetalDffPipeline()
@@ -114,14 +131,27 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private var activeDevice: AVCaptureDevice?
     private var wideDevice: AVCaptureDevice?
     private var lidarDevice: AVCaptureDevice?
+    private var discoveredDevicesById: [String: AVCaptureDevice] = [:]
     private var hasStarted = false
     private var hasInstalledSessionObservers = false
     private var lastSessionRuntimeError: String?
     private var lastInterruptionReason: String?
 
     private enum SessionConfigurationMode {
-        case wideOnly
+        case deviceOnly(AVCaptureDevice)
         case lidarWithDepth
+    }
+
+    var selectedCamera: SelectableCamera? {
+        availableCameras.first(where: { $0.id == selectedCameraId }) ?? availableCameras.first
+    }
+
+    var activeCameraPosition: String {
+        selectedCamera?.cameraPosition ?? "back_wide"
+    }
+
+    var calibratedDiopterRange: ClosedRange<Double>? {
+        activeCalibrationLUT?.calibratedDiopterRange
     }
 
     override init() {
@@ -141,7 +171,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
     func refreshActiveCalibrationStatus() {
         let machineId = DeviceHardwareInfo.readMachineIdentifier()
-        let cameraPosition = "back_wide"
+        let cameraPosition = activeCameraPosition
         activeCalibrationSource = CalibrationLUT.activeSource(
             machineId: machineId,
             cameraPosition: cameraPosition
@@ -152,12 +182,56 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         )
     }
 
-    func refreshSavedBundles() {
-        savedBundles = SceneBundleWriter.listSavedBundles()
-        if lastSavedBundle == nil {
+    func refreshSavedBundles(in root: URL = SceneBundleWriter.documentsDirectory()) {
+        savedBundles = SceneBundleWriter.listSavedBundles(in: root)
+        let savedIds = Set(savedBundles.map(\.id))
+
+        if let currentLast = lastSavedBundle, !savedIds.contains(currentLast.id) {
             lastSavedBundle = savedBundles.first
             lastExportedSceneId = savedBundles.first?.id
+        } else if lastSavedBundle == nil {
+            lastSavedBundle = savedBundles.first
+            lastExportedSceneId = savedBundles.first?.id
+        } else if let currentLastId = lastExportedSceneId, !savedIds.contains(currentLastId) {
+            lastExportedSceneId = savedBundles.first?.id
         }
+
+        if let preview = lastDepthPreview, !savedIds.contains(preview.sceneId) {
+            lastDepthPreview = nil
+        }
+    }
+
+    /// Deletes the given scene bundles from disk and reconciles coordinator bundle state.
+    @discardableResult
+    func deleteBundles(
+        _ bundles: [SavedSceneBundle],
+        in root: URL = SceneBundleWriter.documentsDirectory()
+    ) async -> BundleDeletionResult {
+        guard !bundles.isEmpty else {
+            return BundleDeletionResult(deletedIds: [], failures: [])
+        }
+        guard !phase.isBusy && !isBatchDffRunning && !isBatchVQARunning else {
+            let busyMessage = CaptureError.captureInProgress.localizedDescription
+            let failures = bundles.map {
+                BundleDeletionFailure(bundleId: $0.id, message: busyMessage)
+            }
+            return BundleDeletionResult(deletedIds: [], failures: failures)
+        }
+
+        let result = await Task.detached(priority: .userInitiated) {
+            SceneBundleWriter.deleteBundles(bundles)
+        }.value
+
+        refreshSavedBundles(in: root)
+
+        if !result.deletedIds.isEmpty {
+            appendLog("Deleted \(result.deletedIds.count) scene bundle(s).")
+        }
+        if !result.failures.isEmpty {
+            appendLog("Failed to delete \(result.failures.count) scene bundle(s).")
+        }
+
+        return result
     }
 
     func start() async {
@@ -176,6 +250,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
         self.wideDevice = wide
         self.lidarDevice = lidar
+        discoverNonFixedFocusCameras()
 
         guard let lidar else {
             let msg = CaptureError.missingLidarDepthCamera.localizedDescription
@@ -201,13 +276,13 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             appendLog("Probe notes: \(diagnostics.notes)")
 
             if diagnostics.selectedMode == .sequentialHandoff {
-                guard wide != nil else {
+                guard let wide else {
                     phase = .failed(CaptureError.missingBackWideCamera.localizedDescription)
                     appendLog("Fallback failed: builtInWideAngleCamera unavailable.")
                     return
                 }
                 appendLog("Switching live preview session to builtInWideAngleCamera for sequential_handoff...")
-                try await configureSessionOnQueue(mode: .wideOnly)
+                try await configureSessionOnQueue(mode: .deviceOnly(wide))
             }
 
             phase = .ready
@@ -218,8 +293,108 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }
     }
 
+    private func discoverNonFixedFocusCameras() {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [
+                .builtInLiDARDepthCamera,
+                .builtInWideAngleCamera,
+                .builtInTelephotoCamera,
+                .builtInUltraWideCamera,
+                .builtInTrueDepthCamera
+            ],
+            mediaType: .video,
+            position: .unspecified
+        )
+
+        var cameras: [SelectableCamera] = []
+        var devicesById: [String: AVCaptureDevice] = [:]
+        var seenPositions: Set<String> = []
+
+        // Prefer builtInLiDARDepthCamera for back_wide when available.
+        let orderedDevices = discovery.devices.sorted { lhs, rhs in
+            if lhs.deviceType == .builtInLiDARDepthCamera && rhs.deviceType != .builtInLiDARDepthCamera {
+                return true
+            }
+            if rhs.deviceType == .builtInLiDARDepthCamera && lhs.deviceType != .builtInLiDARDepthCamera {
+                return false
+            }
+            return lhs.localizedName < rhs.localizedName
+        }
+
+        for device in orderedDevices {
+            guard device.isFocusModeSupported(.locked),
+                  device.isLockingFocusWithCustomLensPositionSupported else {
+                continue
+            }
+            let camPos = Self.calibrationCameraPosition(for: device.deviceType, position: device.position)
+            guard !seenPositions.contains(camPos) else { continue }
+            seenPositions.insert(camPos)
+
+            let supportsLiDAR = (device.deviceType == .builtInLiDARDepthCamera)
+            let displayName: String
+            switch camPos {
+            case "back_wide":
+                displayName = supportsLiDAR ? "Back Wide (LiDAR)" : "Back Wide"
+            case "back_telephoto":
+                displayName = "Back Telephoto"
+            case "back_ultrawide":
+                displayName = "Back Ultra Wide"
+            case "front_wide":
+                displayName = "Front Camera"
+            default:
+                displayName = device.localizedName
+            }
+
+            cameras.append(
+                SelectableCamera(
+                    id: device.uniqueID,
+                    cameraPosition: camPos,
+                    displayName: displayName,
+                    supportsLiDAR: supportsLiDAR
+                )
+            )
+            devicesById[device.uniqueID] = device
+        }
+
+        self.availableCameras = cameras
+        self.discoveredDevicesById = devicesById
+        if selectedCameraId.isEmpty || !cameras.contains(where: { $0.id == selectedCameraId }) {
+            selectedCameraId = cameras.first(where: { $0.cameraPosition == "back_wide" })?.id ?? cameras.first?.id ?? ""
+        }
+        refreshActiveCalibrationStatus()
+        appendLog("Discovered \(cameras.count) non-fixed-focus camera(s): \(cameras.map(\.cameraPosition).joined(separator: ", "))")
+    }
+
+    func selectCamera(id: String) {
+        guard !phase.isBusy && !isBatchDffRunning && !isBatchVQARunning,
+              id != selectedCameraId,
+              let target = availableCameras.first(where: { $0.id == id }),
+              let targetDevice = discoveredDevicesById[id] else {
+            return
+        }
+        selectedCameraId = id
+        refreshActiveCalibrationStatus()
+        Task {
+            do {
+                if target.supportsLiDAR && captureMode == .singleSession {
+                    try await configureSessionOnQueue(mode: .lidarWithDepth)
+                } else if target.supportsLiDAR, let wideDevice {
+                    try await configureSessionOnQueue(mode: .deviceOnly(wideDevice))
+                } else {
+                    try await configureSessionOnQueue(mode: .deviceOnly(targetDevice))
+                }
+                if !session.isRunning {
+                    try await startSessionRunningOnQueue()
+                }
+                appendLog("Switched active camera to \(target.displayName) (\(target.cameraPosition)).")
+            } catch {
+                appendLog("Camera switch failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     func triggerCapture() {
-        guard !phase.isBusy else { return }
+        guard !phase.isBusy && !isBatchDffRunning && !isBatchVQARunning else { return }
         Task {
             await executeCapturePipeline()
         }
@@ -234,7 +409,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let needsMetalRun = forceRerun || !FileManager.default.fileExists(atPath: dffURL.path)
 
         if needsMetalRun {
-            guard !phase.isBusy && !isBatchDffRunning else {
+            guard !phase.isBusy && !isBatchDffRunning && !isBatchVQARunning else {
                 throw CaptureError.captureInProgress
             }
             guard let pipeline = getOrCreateMetalDffPipeline() else {
@@ -303,7 +478,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             lastBatchDffSummary = empty
             return empty
         }
-        guard !phase.isBusy && batchDffTask == nil else {
+        guard !phase.isBusy && batchDffTask == nil && batchVQATask == nil else {
             return BatchDffSummary(totalRequested: bundles.count, outcomes: [], wasCancelled: true)
         }
         guard let pipeline = getOrCreateMetalDffPipeline() else {
@@ -441,6 +616,93 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         return summary
     }
 
+    func cancelBatchVQA() {
+        batchVQACancelRequested = true
+        if let current = batchVQAProgress {
+            batchVQAProgress = BatchVQAProgress(
+                completedScenes: current.completedScenes,
+                totalScenes: current.totalScenes,
+                currentSceneId: current.currentSceneId,
+                currentSceneRunIndex: current.currentSceneRunIndex,
+                currentSceneRunTotal: current.currentSceneRunTotal,
+                currentTaskLabel: current.currentTaskLabel,
+                completedRuns: current.completedRuns,
+                skippedRuns: current.skippedRuns,
+                failedRuns: current.failedRuns,
+                isCancelling: true
+            )
+        }
+    }
+
+    @discardableResult
+    func runVQABatch(
+        for bundles: [SavedSceneBundle],
+        preset: VLMModelPreset = .primary,
+        pairs: [EvaluationConditionPair] = EvaluationConditionPair.allFive,
+        generationConfig: VLMGenerationConfig = VLMGenerationConfig(maxTokens: 128, temperature: 0.0),
+        runnerFactory: @escaping @Sendable (String) -> any OnDeviceVLMRunner = { VLMRunnerFactory.makeRunner(forModelId: $0) },
+        sampler: any SystemResourceSampling = LiveSystemResourceSampler(),
+        onSceneFinished: (@MainActor @Sendable (BatchVQABundleOutcome) -> Void)? = nil
+    ) async -> BatchVQASummary {
+        guard !bundles.isEmpty else {
+            let empty = BatchVQASummary(totalRequested: 0, outcomes: [], wasCancelled: false, abortedForMemory: false)
+            lastBatchVQASummary = empty
+            return empty
+        }
+        guard !phase.isBusy && batchDffTask == nil && batchVQATask == nil else {
+            return BatchVQASummary(totalRequested: bundles.count, outcomes: [], wasCancelled: true, abortedForMemory: false)
+        }
+
+        batchVQACancelRequested = false
+        lastBatchVQASummary = nil
+        let shouldResumeCapture = isPreviewSessionRunning()
+        await releaseResourcesForVLM()
+
+        let previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
+        }
+
+        let task = Task<BatchVQASummary, Never> { @MainActor [weak self] in
+            guard let self else {
+                return BatchVQASummary(totalRequested: bundles.count, outcomes: [], wasCancelled: true, abortedForMemory: false)
+            }
+            return await BatchVQAExecutor.runBatch(
+                bundles: bundles,
+                preset: preset,
+                pairs: pairs,
+                generationConfig: generationConfig,
+                resourceReleaser: self,
+                runnerFactory: runnerFactory,
+                sampler: sampler,
+                isCancelled: { [weak self] in
+                    self?.batchVQACancelRequested ?? true
+                },
+                onProgress: { [weak self] progress in
+                    self?.batchVQAProgress = progress
+                },
+                onSceneFinished: onSceneFinished
+            )
+        }
+
+        batchVQATask = task
+        let summary = await task.value
+        batchVQATask = nil
+        batchVQAProgress = nil
+        batchVQACancelRequested = false
+        lastBatchVQASummary = summary
+
+        if shouldResumeCapture {
+            await resumeCaptureSessionIfNeeded()
+        }
+
+        appendLog(
+            "Batch VQA finished: \(summary.succeededCount)/\(summary.totalRequested) scenes OK, runs completed=\(summary.totalRunsCompleted), skipped=\(summary.totalRunsSkipped), failed=\(summary.totalRunsFailed)."
+        )
+        return summary
+    }
+
     private nonisolated static func validateActiveLUT(
         forBundleAt bundleURL: URL,
         cameraPosition: String = "back_wide",
@@ -449,18 +711,19 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let metaURL = bundleURL.appendingPathComponent("metadata.json")
         let metaData = try Data(contentsOf: metaURL)
         let metadata = try JSONDecoder().decode(SceneBundleMetadata.self, from: metaData)
+        let resolvedCameraPosition = metadata.device.cameraPosition ?? cameraPosition
         guard let activeLUT = CalibrationLUT.loadActive(
             machineId: metadata.device.machineId,
-            cameraPosition: cameraPosition,
+            cameraPosition: resolvedCameraPosition,
             overrideDirectory: overrideDirectory
         ) else {
             throw CaptureError.focusCalibrationUnavailable(
-                "No compatible calibration LUT for \(metadata.device.machineId) \(cameraPosition)."
+                "No compatible calibration LUT for \(metadata.device.machineId) \(resolvedCameraPosition). Calibrate this camera first before running DfF."
             )
         }
         let source = CalibrationLUT.activeSource(
             machineId: metadata.device.machineId,
-            cameraPosition: cameraPosition,
+            cameraPosition: resolvedCameraPosition,
             overrideDirectory: overrideDirectory
         )
         return (metadata, activeLUT, source)
@@ -601,11 +864,20 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         }.value
     }
 
-    nonisolated static func calibrationCameraPosition(for deviceType: AVCaptureDevice.DeviceType) -> String {
+    nonisolated static func calibrationCameraPosition(
+        for deviceType: AVCaptureDevice.DeviceType,
+        position: AVCaptureDevice.Position = .back
+    ) -> String {
+        if position == .front {
+            return "front_wide"
+        }
         switch deviceType {
         case .builtInWideAngleCamera, .builtInLiDARDepthCamera:
-            // The LiDAR-session captures use the back-wide focus calibration.
             return "back_wide"
+        case .builtInTelephotoCamera:
+            return "back_telephoto"
+        case .builtInUltraWideCamera:
+            return "back_ultrawide"
         default:
             return "other"
         }
@@ -671,48 +943,73 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         let currentNearDiopter = nearDiopter
         let currentFarDiopter = farDiopter
         let selectedMode = captureMode
+        let targetCamera = selectedCamera
+        let isBackWide = (targetCamera?.cameraPosition ?? "back_wide") == "back_wide"
 
-        guard let lidarDevice else {
-            phase = .failed(CaptureError.missingLidarDepthCamera.localizedDescription)
-            return
-        }
         let sweepDevice: AVCaptureDevice
-        if selectedMode == .singleSession {
-            sweepDevice = lidarDevice
+        let captureLidar: Bool
+        if isBackWide {
+            guard let lidarDevice else {
+                phase = .failed(CaptureError.missingLidarDepthCamera.localizedDescription)
+                return
+            }
+            if selectedMode == .singleSession {
+                sweepDevice = lidarDevice
+            } else {
+                guard let wideDevice else {
+                    phase = .failed(CaptureError.missingBackWideCamera.localizedDescription)
+                    return
+                }
+                sweepDevice = wideDevice
+            }
+            captureLidar = true
         } else {
-            guard let wideDevice else {
+            guard let targetId = targetCamera?.id, let dev = discoveredDevicesById[targetId] else {
                 phase = .failed(CaptureError.missingBackWideCamera.localizedDescription)
                 return
             }
-            sweepDevice = wideDevice
+            sweepDevice = dev
+            captureLidar = false
         }
 
         do {
-            let cameraPosition = Self.calibrationCameraPosition(for: sweepDevice.deviceType)
+            let cameraPosition = targetCamera?.cameraPosition
+                ?? Self.calibrationCameraPosition(for: sweepDevice.deviceType, position: sweepDevice.position)
             let machineId = DeviceHardwareInfo.readMachineIdentifier()
-            guard let activeLUT = CalibrationLUT.loadActive(
+            let activeLUT = CalibrationLUT.loadActive(
                 machineId: machineId,
                 cameraPosition: cameraPosition
-            ) else {
-                throw CaptureError.focusCalibrationUnavailable(
-                    "No compatible calibration for \(machineId) \(cameraPosition)."
-                )
-            }
-            let schedule = try DiopterSchedule.build(
-                frameCount: currentFrameCount,
-                nearDiopter: currentNearDiopter,
-                farDiopter: currentFarDiopter,
-                calibration: activeLUT
             )
-            if let first = schedule.first, let last = schedule.last,
-               first.targetDiopter != currentNearDiopter || last.targetDiopter != currentFarDiopter {
-                appendLog(
-                    String(
-                        format: "Clamped focal sweep to calibration coverage: %.2f–%.2f D",
-                        first.targetDiopter,
-                        last.targetDiopter
-                    )
+
+            let schedule: [DiopterStep]
+            let retainLumaForDfF: Bool
+            if let activeLUT {
+                schedule = try DiopterSchedule.build(
+                    frameCount: currentFrameCount,
+                    nearDiopter: currentNearDiopter,
+                    farDiopter: currentFarDiopter,
+                    calibration: activeLUT
                 )
+                retainLumaForDfF = true
+                if let first = schedule.first, let last = schedule.last,
+                   first.targetDiopter != currentNearDiopter || last.targetDiopter != currentFarDiopter {
+                    appendLog(
+                        String(
+                            format: "Clamped focal sweep to calibration coverage: %.2f–%.2f D",
+                            first.targetDiopter,
+                            last.targetDiopter
+                        )
+                    )
+                }
+            } else {
+                schedule = try DiopterSchedule.buildCalibrationSweep(
+                    frameCount: currentFrameCount,
+                    uMin: 0.0,
+                    uMax: 1.0,
+                    nominalCalibration: nil
+                )
+                retainLumaForDfF = false
+                appendLog("No calibration LUT for \(cameraPosition); capturing uniform lensPosition stack (DfF gated until calibrated).")
             }
 
             let diopterRange = [
@@ -724,11 +1021,14 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 schedule: schedule,
                 activeLUT: activeLUT,
                 diopterRange: diopterRange,
-                retainLumaForDfF: true
+                retainLumaForDfF: retainLumaForDfF,
+                sweepDeviceOverride: sweepDevice,
+                cameraPositionOverride: cameraPosition,
+                captureLidar: captureLidar
             )
 
             // 4b. Run On-Device Classical DfF in Metal/Accelerate, export dff_depth.bin, and immediately drop stack buffers.
-            if let pipeline = getOrCreateMetalDffPipeline() {
+            if retainLumaForDfF, let activeLUT, let pipeline = getOrCreateMetalDffPipeline() {
                 phase = .runningDfF
                 let saved = sweepResult.saved
                 let refLuma = sweepResult.refLuma
@@ -861,23 +1161,31 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         schedule: [DiopterStep],
         activeLUT: CalibrationLUT?,
         diopterRange: [Double],
-        retainLumaForDfF: Bool
+        retainLumaForDfF: Bool,
+        sweepDeviceOverride: AVCaptureDevice? = nil,
+        cameraPositionOverride: String? = nil,
+        captureLidar: Bool = true
     ) async throws -> SweepBundleCaptureResult {
-        guard let lidarDevice else {
-            throw CaptureError.missingLidarDepthCamera
-        }
-
         let selectedMode = captureMode
         lastCaptureLidarWarning = nil
         let sweepDevice: AVCaptureDevice
-        if selectedMode == .singleSession {
-            sweepDevice = lidarDevice
+        if let sweepDeviceOverride {
+            sweepDevice = sweepDeviceOverride
         } else {
-            guard let wideDevice else {
-                throw CaptureError.missingBackWideCamera
+            guard let lidarDevice else {
+                throw CaptureError.missingLidarDepthCamera
             }
-            sweepDevice = wideDevice
+            if selectedMode == .singleSession {
+                sweepDevice = lidarDevice
+            } else {
+                guard let wideDevice else {
+                    throw CaptureError.missingBackWideCamera
+                }
+                sweepDevice = wideDevice
+            }
         }
+        let resolvedCameraPosition = cameraPositionOverride
+            ?? Self.calibrationCameraPosition(for: sweepDevice.deviceType, position: sweepDevice.position)
 
         var stagingSession: SceneBundleWriter.StagingSession?
         var lidarSnapshot: CapturedLidarSnapshot?
@@ -904,10 +1212,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             await waitForPendingPreviewSync()
 
             // Ensure session starts on the right camera for the chosen mode.
-            if selectedMode == .singleSession && activeDevice?.uniqueID != lidarDevice.uniqueID {
-                try await configureSessionOnQueue(mode: .lidarWithDepth)
-            } else if selectedMode == .sequentialHandoff && activeDevice?.uniqueID != sweepDevice.uniqueID {
-                try await configureSessionOnQueue(mode: .wideOnly)
+            if captureLidar, selectedMode == .singleSession, let lidarDevice {
+                if activeDevice?.uniqueID != lidarDevice.uniqueID {
+                    try await configureSessionOnQueue(mode: .lidarWithDepth)
+                }
+            } else if activeDevice?.uniqueID != sweepDevice.uniqueID {
+                try await configureSessionOnQueue(mode: .deviceOnly(sweepDevice))
             }
             if !session.isRunning {
                 try await startSessionRunningOnQueue()
@@ -1045,44 +1355,55 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
             appendLog("Sweep captured \(capturedCount) frames; AE/AWB constant=\(aeWbConstant)")
 
-            // 3. Paired LiDAR + Reference RGB acquisition.
+            // 3. Paired LiDAR + Reference RGB acquisition (or Reference RGB only on non-LiDAR cameras).
             streamBuffer.setRetainLatestRGB(true)
             var handoffDurationMs: Double?
-            if selectedMode == .sequentialHandoff {
-                phase = .handoffToLidar
-                let handoffStart = DispatchTime.now().uptimeNanoseconds
-                try await configureSessionOnQueue(mode: .lidarWithDepth)
-                _ = try await lockAEAndAWB(
-                    on: lidarDevice,
-                    targetExposure: lockedExp,
-                    targetWB: lockedWB
-                )
-                // Brief settle for autofocus on reference frame if supported while AE/AWB stays locked
-                try await unlockFocusToContinuousAutoFocus(device: lidarDevice)
-                try await Task.sleep(nanoseconds: 120_000_000)
+            var fallbackRefSample: (pixelBuffer: CVPixelBuffer, intrinsics: simd_float3x3?, timestampNs: Int64)?
 
-                phase = .capturingLidar
-                let minDepthTs = currentSessionClockNs()
-                let snapshot = try await capturePairedLidarAndReference(afterTimestampNs: minDepthTs)
-                let handoffEnd = DispatchTime.now().uptimeNanoseconds
-                handoffDurationMs = Double(handoffEnd - handoffStart) / 1_000_000.0
-                lidarSnapshot = snapshot
-                appendLog(String(format: "Sequential handoff completed in %.1f ms", handoffDurationMs ?? 0))
+            if captureLidar, let lidarDevice {
+                if selectedMode == .sequentialHandoff {
+                    phase = .handoffToLidar
+                    let handoffStart = DispatchTime.now().uptimeNanoseconds
+                    try await configureSessionOnQueue(mode: .lidarWithDepth)
+                    _ = try await lockAEAndAWB(
+                        on: lidarDevice,
+                        targetExposure: lockedExp,
+                        targetWB: lockedWB
+                    )
+                    try await unlockFocusToContinuousAutoFocus(device: lidarDevice)
+                    try await Task.sleep(nanoseconds: 120_000_000)
+
+                    phase = .capturingLidar
+                    let minDepthTs = currentSessionClockNs()
+                    let snapshot = try await capturePairedLidarAndReference(afterTimestampNs: minDepthTs)
+                    let handoffEnd = DispatchTime.now().uptimeNanoseconds
+                    handoffDurationMs = Double(handoffEnd - handoffStart) / 1_000_000.0
+                    lidarSnapshot = snapshot
+                    appendLog(String(format: "Sequential handoff completed in %.1f ms", handoffDurationMs ?? 0))
+                } else {
+                    phase = .capturingLidar
+                    try await unlockFocusToContinuousAutoFocus(device: lidarDevice)
+                    try await Task.sleep(nanoseconds: 120_000_000)
+                    let minDepthTs = currentSessionClockNs()
+                    let snapshot = try await capturePairedLidarAndReference(afterTimestampNs: minDepthTs)
+                    lidarSnapshot = snapshot
+                    appendLog("Single-session LiDAR snapshot captured (\(snapshot.width)x\(snapshot.height))")
+                }
             } else {
-                phase = .capturingLidar
-                try await unlockFocusToContinuousAutoFocus(device: lidarDevice)
+                try await unlockFocusToContinuousAutoFocus(device: sweepDevice)
                 try await Task.sleep(nanoseconds: 120_000_000)
-                let minDepthTs = currentSessionClockNs()
-                let snapshot = try await capturePairedLidarAndReference(afterTimestampNs: minDepthTs)
-                lidarSnapshot = snapshot
-                appendLog("Single-session LiDAR snapshot captured (\(snapshot.width)x\(snapshot.height))")
+                let minRgbTs = currentSessionClockNs()
+                let rgbSample = try await waitForNextRGBFrame(afterTimestampNs: minRgbTs, timeoutSeconds: 1.5)
+                fallbackRefSample = (rgbSample.pixelBuffer, rgbSample.intrinsics, rgbSample.timestampNs)
+                appendLog("Captured reference RGB frame for non-LiDAR camera \(resolvedCameraPosition)")
             }
             streamBuffer.setRetainLatestRGB(false)
 
-            guard let resolvedLidar = lidarSnapshot else {
+            if let resolvedLidar = lidarSnapshot {
+                recordCapturedLidarCoverage(resolvedLidar.coverage, isFiltered: resolvedLidar.isFiltered)
+            } else if captureLidar {
                 throw CaptureError.frameCaptureTimedOut("Missing LiDAR snapshot")
             }
-            recordCapturedLidarCoverage(resolvedLidar.coverage, isFiltered: resolvedLidar.isFiltered)
 
             // 4. Finalize Scene Bundle v1 atomically in background, then immediately release reference pixel buffer.
             phase = .writingBundle
@@ -1092,11 +1413,15 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                 concurrentDepthActive: false,
                 notes: "Probe metadata unavailable"
             )
-            let deviceMeta = DeviceHardwareInfo.current()
+            let deviceMeta = DeviceHardwareInfo.current(cameraPosition: resolvedCameraPosition)
 
+            let capturedLidar = lidarSnapshot
             lidarSnapshot = nil
-            let refWidth = CVPixelBufferGetWidth(resolvedLidar.referencePixelBuffer)
-            let refHeight = CVPixelBufferGetHeight(resolvedLidar.referencePixelBuffer)
+            guard let refPixelBuffer = capturedLidar?.referencePixelBuffer ?? fallbackRefSample?.pixelBuffer else {
+                throw CaptureError.frameCaptureTimedOut("Missing reference RGB frame")
+            }
+            let refWidth = CVPixelBufferGetWidth(refPixelBuffer)
+            let refHeight = CVPixelBufferGetHeight(refPixelBuffer)
             let refWork = activeLUT?.orientedWorkingResolution(forWidth: refWidth, height: refHeight)
                 ?? (refHeight > refWidth ? (width: 480, height: 640) : (width: 640, height: 480))
             let dffWorkW = refWork.width
@@ -1107,7 +1432,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                     let refLuma: [Float]
                     if retainLumaForDfF {
                         refLuma = try FocalStackRegistration.downsampleBGRAPixelBufferToLuma(
-                            resolvedLidar.referencePixelBuffer,
+                            refPixelBuffer,
                             targetWidth: dffWorkW,
                             targetHeight: dffWorkH
                         )
@@ -1122,7 +1447,10 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                         diopterRange: diopterRange,
                         lockedExposure: lockedExp,
                         lockedWhiteBalance: lockedWB,
-                        lidarSnapshot: resolvedLidar
+                        lidarSnapshot: capturedLidar,
+                        fallbackReferencePixelBuffer: fallbackRefSample?.pixelBuffer,
+                        fallbackReferenceIntrinsics: fallbackRefSample?.intrinsics,
+                        fallbackTimestampNs: fallbackRefSample?.timestampNs ?? 0
                     )
                     return (saved, refLuma)
                 }
@@ -1163,8 +1491,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         wideDevice: AVCaptureDevice?,
         lidarDevice: AVCaptureDevice?
     ) async {
-        if mode == .sequentialHandoff, wideDevice != nil {
-            try? await configureSessionOnQueue(mode: .wideOnly)
+        if let target = selectedCamera, !target.supportsLiDAR, let dev = discoveredDevicesById[target.id] {
+            try? await configureSessionOnQueue(mode: .deviceOnly(dev))
+        } else if mode == .sequentialHandoff, let wideDevice {
+            try? await configureSessionOnQueue(mode: .deviceOnly(wideDevice))
+        } else if mode == .singleSession, let lidarDevice, activeDevice?.uniqueID != lidarDevice.uniqueID {
+            try? await configureSessionOnQueue(mode: .lidarWithDepth)
         }
         if let active = activeDevice {
             try? await unlockAllControls(device: active)
@@ -1179,9 +1511,8 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private func configureSessionOnQueue(mode: SessionConfigurationMode) async throws {
         let targetDevice: AVCaptureDevice
         switch mode {
-        case .wideOnly:
-            guard let wide = wideDevice else { throw CaptureError.missingBackWideCamera }
-            targetDevice = wide
+        case .deviceOnly(let device):
+            targetDevice = device
         case .lidarWithDepth:
             guard let lidar = lidarDevice else { throw CaptureError.missingLidarDepthCamera }
             targetDevice = lidar
@@ -1237,7 +1568,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                     }
 
                     switch mode {
-                    case .wideOnly:
+                    case .deviceOnly:
                         if session.outputs.contains(depthOutput) {
                             session.removeOutput(depthOutput)
                         }
@@ -1760,7 +2091,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             defer { self.previewSyncTask = nil }
 
             while true {
-                guard self.hasStarted, !self.phase.isBusy, !self.isBatchDffRunning else {
+                guard self.hasStarted, !self.phase.isBusy, !self.isBatchDffRunning, !self.isBatchVQARunning else {
                     return
                 }
                 let shouldRun = self.previewPauseReasons.isEmpty
@@ -1857,7 +2188,7 @@ extension CameraSessionCoordinator: CaptureBufferReleasing {
     }
 
     func resumeCaptureSessionIfNeeded() async {
-        guard hasStarted, !phase.isBusy, !isBatchDffRunning, previewPauseReasons.isEmpty else { return }
+        guard hasStarted, !phase.isBusy, !isBatchDffRunning, !isBatchVQARunning, previewPauseReasons.isEmpty else { return }
         schedulePreviewSync()
         await waitForPendingPreviewSync()
     }

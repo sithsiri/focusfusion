@@ -115,7 +115,7 @@ enum DepthMetricsAndPreview {
             let p = dffDepth[i]
             guard conf >= minLidarConfidence,
                   g.isFinite, g >= minDepthM, g <= maxDepthM,
-                  p.isFinite, p > 0 else {
+                  p.isFinite, p > 0, p <= 1000.0 else {
                 continue
             }
             let gd = Double(g)
@@ -224,44 +224,69 @@ enum DepthMetricsAndPreview {
         let lidH = meta.lidar.height
         let lidarDepthURL = bundleURL.appendingPathComponent(meta.lidar.depthFile)
         let lidarConfURL = bundleURL.appendingPathComponent(meta.lidar.confidenceFile)
-        let lidarDepth = try DffDepthBinary.read(from: lidarDepthURL, width: lidW, height: lidH)
-        let lidarConfData = try Data(contentsOf: lidarConfURL)
-        let lidarConf = [UInt8](lidarConfData)
+        let hasLidarFiles = lidW > 0 && lidH > 0
+            && FileManager.default.fileExists(atPath: lidarDepthURL.path)
+            && FileManager.default.fileExists(atPath: lidarConfURL.path)
 
-        let metrics = evaluate(
-            sceneId: meta.sceneId,
-            dffDepth: dffDepth,
-            rgbIntrinsics: meta.intrinsics.rgb,
-            lidarDepth: lidarDepth,
-            lidarConfidence: lidarConf,
-            lidarIntrinsics: meta.intrinsics.lidar
-        )
-        let lidarCoverage = DepthBufferConverter.measureCoverage(
-            depths: lidarDepth,
-            confidence: lidarConf
-        )
+        let lidarDepth: [Float]
+        let lidarConf: [UInt8]
+        let metrics: DepthComparisonMetrics?
+        let lidarCoverage: LidarCoverageDiagnostics
+
+        if hasLidarFiles {
+            lidarDepth = try DffDepthBinary.read(from: lidarDepthURL, width: lidW, height: lidH)
+            let lidarConfData = try Data(contentsOf: lidarConfURL)
+            lidarConf = [UInt8](lidarConfData)
+            metrics = evaluate(
+                sceneId: meta.sceneId,
+                dffDepth: dffDepth,
+                rgbIntrinsics: meta.intrinsics.rgb,
+                lidarDepth: lidarDepth,
+                lidarConfidence: lidarConf,
+                lidarIntrinsics: meta.intrinsics.lidar
+            )
+            lidarCoverage = DepthBufferConverter.measureCoverage(
+                depths: lidarDepth,
+                confidence: lidarConf
+            )
+        } else {
+            lidarDepth = []
+            lidarConf = []
+            metrics = nil
+            lidarCoverage = LidarCoverageDiagnostics(
+                validCount: 0,
+                totalCount: 0,
+                validFraction: 0,
+                minMeters: nil,
+                medianMeters: nil
+            )
+        }
 
         let pw = max(Int(resolvedPreviewSize.width), 1)
         let ph = max(Int(resolvedPreviewSize.height), 1)
         let dffPreview = downsampleDepthNearest(dffDepth, srcW: rgbW, srcH: rgbH, dstW: pw, dstH: ph)
-        let projLidar = projectLidarToRGBGrid(
-            lidarDepth: lidarDepth,
-            lidarConfidence: lidarConf,
-            lidarIntrinsics: meta.intrinsics.lidar,
-            rgbIntrinsics: meta.intrinsics.rgb,
-            targetWidth: pw,
-            targetHeight: ph
-        )
+        let projLidar = hasLidarFiles
+            ? projectLidarToRGBGrid(
+                lidarDepth: lidarDepth,
+                lidarConfidence: lidarConf,
+                lidarIntrinsics: meta.intrinsics.lidar,
+                rgbIntrinsics: meta.intrinsics.rgb,
+                targetWidth: pw,
+                targetHeight: ph
+            )
+            : nil
 
         var combinedValid: [Float] = []
         combinedValid.reserveCapacity(pw * ph * 2)
-        for v in dffPreview where v.isFinite && v > 0 {
+        for v in dffPreview where v.isFinite && v > 0 && v <= 1000.0 {
             combinedValid.append(v)
         }
-        for i in projLidar.depth.indices {
-            let v = projLidar.depth[i]
-            if projLidar.confidence[i] >= 1 && v.isFinite && v > 0 {
-                combinedValid.append(v)
+        if let projLidar {
+            for i in projLidar.depth.indices {
+                let v = projLidar.depth[i]
+                if projLidar.confidence[i] >= 1 && v.isFinite && v > 0 {
+                    combinedValid.append(v)
+                }
             }
         }
         combinedValid.sort()
@@ -269,7 +294,9 @@ enum DepthMetricsAndPreview {
         let hi = combinedValid.isEmpty ? 5.0 : max(combinedValid[Int(Double(combinedValid.count - 1) * 0.98)], lo + 0.1)
 
         let dffColor = renderTurboImage(depth: dffPreview, confidence: nil, width: pw, height: ph, vmin: lo, vmax: hi)
-        let lidarColor = renderTurboImage(depth: projLidar.depth, confidence: projLidar.confidence, width: pw, height: ph, vmin: lo, vmax: hi)
+        let lidarColor = projLidar.map {
+            renderTurboImage(depth: $0.depth, confidence: $0.confidence, width: pw, height: ph, vmin: lo, vmax: hi)
+        } ?? renderTurboImage(depth: [Float](repeating: 0, count: pw * ph), confidence: [UInt8](repeating: 0, count: pw * ph), width: pw, height: ph, vmin: lo, vmax: hi)
 
         let refURL = bundleURL.appendingPathComponent(meta.lidar.referenceRgbFile)
         let rgbImage = UIImage(contentsOfFile: refURL.path)

@@ -20,7 +20,7 @@
     "u_max": 1.0,
     "min_depth_m": 0.25,
     "max_depth_m": 5.0,
-    "min_diopter": 0.2,
+    "min_diopter": 0.0,
     "max_diopter": 4.0
   },
   "breathing_prior": {

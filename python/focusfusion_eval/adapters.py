@@ -569,6 +569,8 @@ class MetricMonoFMAdapter:
         dtype: str = "auto",
         local_files_only: bool = False,
         method_name: str = "depth_pro",
+        min_depth_m: float = 0.05,
+        max_depth_m: float = 50.0,
     ) -> None:
         self.model_id = model_id
         self.predictor_callable = predictor_callable
@@ -577,6 +579,8 @@ class MetricMonoFMAdapter:
         self.dtype = dtype
         self.local_files_only = local_files_only
         self._name = method_name
+        self.min_depth_m = float(min_depth_m)
+        self.max_depth_m = float(max_depth_m)
         self._processor: Any = None
         self._model: Any = None
         self._resolved_device: str | None = None
@@ -656,6 +660,8 @@ class MetricMonoFMAdapter:
                 est_fl_val = None
                 # Without FOV head, post_process omitted width / f; apply fx_px / width scale.
                 raw_depth = pred_depth_t * (fx_px / float(w))
+            # Clamp inverse-depth sky/far-field singularities to exporter bounds
+            raw_depth = np.clip(raw_depth, self.min_depth_m, self.max_depth_m).astype(np.float32, copy=False)
             meta_extra = {
                 "model_id": self.model_id,
                 "used_known_fx_px": fx_px,

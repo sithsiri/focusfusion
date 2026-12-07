@@ -1089,6 +1089,258 @@ final class OnDeviceVLMTests: XCTestCase {
     }
 #endif
 
+    // MARK: - Batch VQA & Auto-SoM Tests
+
+    func testSoMAutoMarkerGeneratorCreatesDistinctMarkersAndPreservesExisting() throws {
+        let dirNoSoM = makeTempDirectory()
+        let dirExistingSoM = makeTempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: dirNoSoM)
+            try? FileManager.default.removeItem(at: dirExistingSoM)
+        }
+
+        try writeTestSceneBundle(to: dirNoSoM, dffDepthMeters: 1.80, lidarDepthMeters: 1.50)
+        // Overwrite lidar_depth.bin with a horizontal depth ramp so auto-markers pick distinct depths.
+        var ramp = [Float](repeating: 1.0, count: 40 * 30)
+        for y in 0..<30 {
+            for x in 0..<40 {
+                ramp[y * 40 + x] = 0.60 + Float(x) * 0.06
+            }
+        }
+        let rampData = ramp.withUnsafeBufferPointer { Data(buffer: $0) }
+        try rampData.write(to: dirNoSoM.appendingPathComponent("lidar_depth.bin"), options: .atomic)
+
+        let bundleInput = try SceneBundleV1Reader.load(bundleURL: dirNoSoM)
+        let (generated, didAutoGen) = try SoMAutoMarkerGenerator.loadOrCreateMarkers(for: bundleInput, defaultPatchRadius: 4)
+        XCTAssertTrue(didAutoGen)
+        XCTAssertEqual(generated.count, 3)
+        XCTAssertEqual(generated.map(\.id), [1, 2, 3])
+        XCTAssertTrue(generated.allSatisfy { $0.lidarDepthM != nil && $0.dffDepthM != nil })
+
+        let savedOnDisk = try SoMAnnotationStore.load(from: dirNoSoM)
+        XCTAssertEqual(savedOnDisk?.markers.count, 3)
+
+        // Calling again preserves existing som_markers.json without regenerating.
+        let (reloaded, didAutoGenAgain) = try SoMAutoMarkerGenerator.loadOrCreateMarkers(for: bundleInput, defaultPatchRadius: 4)
+        XCTAssertFalse(didAutoGenAgain)
+        XCTAssertEqual(reloaded, generated)
+
+        // Existing custom 2-marker set must also be preserved.
+        try writeTestSceneBundle(to: dirExistingSoM, dffDepthMeters: 1.40, lidarDepthMeters: 1.45)
+        let customMarkers = [
+            SoMMarker(id: 1, normalizedXY: [0.25, 0.25], patchRadius: 4, dffDepthM: 1.40, lidarDepthM: 1.45),
+            SoMMarker(id: 2, normalizedXY: [0.75, 0.75], patchRadius: 4, dffDepthM: 1.40, lidarDepthM: 1.45),
+        ]
+        try SoMAnnotationStore.save(
+            SoMAnnotationSet(
+                sceneId: "scene_vqa_5cond",
+                referenceWidth: 80,
+                referenceHeight: 60,
+                defaultPatchRadius: 4,
+                markers: customMarkers
+            ),
+            to: dirExistingSoM
+        )
+        let existingInput = try SceneBundleV1Reader.load(bundleURL: dirExistingSoM)
+        let (preserved, didAutoGenExisting) = try SoMAutoMarkerGenerator.loadOrCreateMarkers(for: existingInput, defaultPatchRadius: 4)
+        XCTAssertFalse(didAutoGenExisting)
+        XCTAssertEqual(preserved, customMarkers)
+    }
+
+    @MainActor
+    func testBatchVQAExecutorRunsRemainingAblationsSkipsCompletedAndIsolatesErrors() async throws {
+        let root = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dir1 = root.appendingPathComponent("scene_batch_01", isDirectory: true)
+        let dir2 = root.appendingPathComponent("scene_batch_02_nolidar", isDirectory: true)
+        let dir3 = root.appendingPathComponent("scene_batch_03_2markers", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir3, withIntermediateDirectories: true)
+
+        try writeTestSceneBundle(to: dir1, dffDepthMeters: 1.5, lidarDepthMeters: 1.48)
+        try writeTestSceneBundle(to: dir2, dffDepthMeters: 2.1, lidarDepthMeters: 2.05)
+        try FileManager.default.removeItem(at: dir2.appendingPathComponent("lidar_depth.bin"))
+        try writeTestSceneBundle(to: dir3, dffDepthMeters: 1.1, lidarDepthMeters: 1.12)
+
+        // Pre-seed 2 completed runs on dir1 (for MockVLMRunner.modelId) so batch skips them.
+        let mockModelId = "mock/fastvlm-0.5b-4bit"
+        let seedQuestions = CanonicalVQAQuestionSuite.questions(for: [
+            SoMMarker(id: 1, normalizedXY: [0.2, 0.2], patchRadius: 16, dffDepthM: 1.5, lidarDepthM: 1.48),
+            SoMMarker(id: 2, normalizedXY: [0.5, 0.5], patchRadius: 16, dffDepthM: 1.5, lidarDepthM: 1.48),
+            SoMMarker(id: 3, normalizedXY: [0.8, 0.8], patchRadius: 16, dffDepthM: 1.5, lidarDepthM: 1.48),
+        ])
+        let seedInput1 = FormattedVQAInput(
+            condition: .rgbOnly,
+            depthSource: .rgbOnly,
+            images: [try makeSolidCGImage(width: 10, height: 10, r: 0, g: 0, b: 0)],
+            promptText: seedQuestions[0],
+            metricSummary: nil,
+            isCompositeImage: false,
+            depthRangeMeters: nil
+        )
+        let seedInput2 = FormattedVQAInput(
+            condition: .metricPrompt,
+            depthSource: .dff,
+            images: [try makeSolidCGImage(width: 10, height: 10, r: 0, g: 0, b: 0)],
+            promptText: seedQuestions[1],
+            metricSummary: "[1]: 1.50m",
+            isCompositeImage: false,
+            depthRangeMeters: nil
+        )
+        let okSampler = MockSystemSampler(
+            memory: ProcessMemoryReading(physFootprintBytes: 200 * 1024 * 1024, availableMemoryBytes: 2800 * 1024 * 1024),
+            thermal: .nominal
+        )
+        let seedOutcome = VLMStagedRunOutcome(
+            result: VLMGenerationResult(
+                text: "{\"answer\": 1.5}",
+                promptTokens: 32,
+                generatedTokens: 6,
+                ttftMs: 25,
+                decodeTokPerSec: 30,
+                totalLatencyMs: 200,
+                peakPhysFootprintMB: 500,
+                minAvailableMemoryMB: 2400,
+                endPhysFootprintMB: 210,
+                endAvailableMemoryMB: 2700,
+                thermalStateStart: .nominal,
+                thermalStatePeak: .nominal,
+                thermalStateEnd: .nominal
+            ),
+            telemetry: okSampler.sampleMemory() == okSampler.sampleMemory() ? HardwareTelemetryMonitor(sampler: okSampler).finish() : HardwareTelemetryMonitor(sampler: okSampler).finish(),
+            status: .completed,
+            errorMessage: nil
+        )
+        try VLMRunLogStore.append(
+            OnDeviceVLMRunRecord.make(
+                sceneId: "scene_vqa_5cond",
+                modelId: mockModelId,
+                input: seedInput1,
+                question: seedQuestions[0],
+                outcome: seedOutcome
+            ),
+            to: dir1
+        )
+        try VLMRunLogStore.append(
+            OnDeviceVLMRunRecord.make(
+                sceneId: "scene_vqa_5cond",
+                modelId: mockModelId,
+                input: seedInput2,
+                question: seedQuestions[1],
+                outcome: seedOutcome
+            ),
+            to: dir1
+        )
+
+        // Pre-seed 2 custom markers on dir3 (so 3 questions * 5 ablations = 15 runs).
+        try SoMAnnotationStore.save(
+            SoMAnnotationSet(
+                sceneId: "scene_vqa_5cond",
+                referenceWidth: 80,
+                referenceHeight: 60,
+                defaultPatchRadius: 4,
+                markers: [
+                    SoMMarker(id: 1, normalizedXY: [0.3, 0.3], patchRadius: 4, dffDepthM: 1.1, lidarDepthM: 1.12),
+                    SoMMarker(id: 2, normalizedXY: [0.7, 0.7], patchRadius: 4, dffDepthM: 1.1, lidarDepthM: 1.12),
+                ]
+            ),
+            to: dir3
+        )
+
+        let bundles = [
+            SavedSceneBundle(id: "scene_batch_01", url: dir1, createdAt: Date(), captureMode: .singleSession, frameCount: 0),
+            SavedSceneBundle(id: "scene_batch_02_nolidar", url: dir2, createdAt: Date(), captureMode: .singleSession, frameCount: 0),
+            SavedSceneBundle(id: "scene_batch_03_2markers", url: dir3, createdAt: Date(), captureMode: .singleSession, frameCount: 0),
+        ]
+        let releaser = MockCaptureReleaser(initiallyReleased: false)
+        var progressHistory: [BatchVQAProgress] = []
+
+        let summary = await BatchVQAExecutor.runBatch(
+            bundles: bundles,
+            preset: .primary,
+            pairs: EvaluationConditionPair.allFive,
+            resourceReleaser: releaser,
+            runnerFactory: { _ in MockVLMRunner(behavior: .succeed("{\"answer\": 1}")) },
+            sampler: okSampler,
+            isCancelled: { false },
+            onProgress: { progressHistory.append($0) }
+        )
+
+        XCTAssertTrue(releaser.releaseCalled)
+        XCTAssertFalse(summary.wasCancelled)
+        XCTAssertFalse(summary.abortedForMemory)
+        XCTAssertEqual(summary.outcomes.count, 3)
+
+        // Bundle 1: 4 questions * 5 pairs = 20 tasks -> 2 skipped, 18 newly completed
+        XCTAssertEqual(summary.outcomes[0].completedRuns, 18)
+        XCTAssertEqual(summary.outcomes[0].skippedRuns, 2)
+        XCTAssertEqual(summary.outcomes[0].failedRuns, 0)
+        XCTAssertTrue(summary.outcomes[0].autoGeneratedSoM)
+
+        // Bundle 2 (no lidar_depth.bin): 4 questions * 3 non-lidar pairs = 12 completed, 8 lidar pairs failed gracefully
+        XCTAssertEqual(summary.outcomes[1].completedRuns, 12)
+        XCTAssertEqual(summary.outcomes[1].failedRuns, 8)
+        XCTAssertNotNil(summary.outcomes[1].errorMessage)
+
+        // Bundle 3 (2 existing markers): 3 questions * 5 pairs = 15 completed
+        XCTAssertEqual(summary.outcomes[2].completedRuns, 15)
+        XCTAssertEqual(summary.outcomes[2].failedRuns, 0)
+        XCTAssertFalse(summary.outcomes[2].autoGeneratedSoM)
+
+        XCTAssertEqual(summary.totalRunsCompleted, 45)
+        XCTAssertEqual(summary.totalRunsSkipped, 2)
+        XCTAssertEqual(summary.totalRunsFailed, 8)
+        XCTAssertEqual(progressHistory.last?.completedScenes, 3)
+        XCTAssertEqual(progressHistory.last?.totalScenes, 3)
+    }
+
+    @MainActor
+    func testBatchVQAExecutorCancellationStopsAfterCurrentRun() async throws {
+        let root = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dir1 = root.appendingPathComponent("scene_cancel_01", isDirectory: true)
+        let dir2 = root.appendingPathComponent("scene_cancel_02", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try writeTestSceneBundle(to: dir1, dffDepthMeters: 1.5, lidarDepthMeters: 1.48)
+        try writeTestSceneBundle(to: dir2, dffDepthMeters: 1.8, lidarDepthMeters: 1.75)
+
+        let bundles = [
+            SavedSceneBundle(id: "scene_cancel_01", url: dir1, createdAt: Date(), captureMode: .singleSession, frameCount: 0),
+            SavedSceneBundle(id: "scene_cancel_02", url: dir2, createdAt: Date(), captureMode: .singleSession, frameCount: 0),
+        ]
+        let releaser = MockCaptureReleaser(initiallyReleased: true)
+        let okSampler = MockSystemSampler(
+            memory: ProcessMemoryReading(physFootprintBytes: 200 * 1024 * 1024, availableMemoryBytes: 2800 * 1024 * 1024),
+            thermal: .nominal
+        )
+        var shouldCancel = false
+
+        let summary = await BatchVQAExecutor.runBatch(
+            bundles: bundles,
+            preset: .primary,
+            pairs: EvaluationConditionPair.allFive,
+            resourceReleaser: releaser,
+            runnerFactory: { _ in MockVLMRunner(behavior: .succeed("{\"answer\": 1}")) },
+            sampler: okSampler,
+            isCancelled: { shouldCancel },
+            onProgress: { progress in
+                if progress.completedRuns >= 1 {
+                    shouldCancel = true
+                }
+            }
+        )
+
+        XCTAssertTrue(summary.wasCancelled)
+        XCTAssertEqual(summary.outcomes.count, 1)
+        let log1 = try VLMRunLogStore.load(from: dir1)
+        XCTAssertEqual(log1?.runs.count, 1)
+        XCTAssertNil(try VLMRunLogStore.load(from: dir2))
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory() -> URL {

@@ -193,6 +193,7 @@ class OpenRouterConfig:
     use_json_mode: bool = True
     max_concurrency: int = 4
     provider_preferences: dict[str, Any] | None = None
+    reasoning_effort: str | None = None
 
 
 def _extract_choice_text(resp_json: dict[str, Any]) -> str:
@@ -314,6 +315,8 @@ class OpenRouterVLMRunner:
             payload["response_format"] = {"type": "json_object"}
         if self.config.provider_preferences:
             payload["provider"] = self.config.provider_preferences
+        if self.config.reasoning_effort:
+            payload["reasoning"] = {"effort": self.config.reasoning_effort}
         return payload
 
     def _request_with_retry(

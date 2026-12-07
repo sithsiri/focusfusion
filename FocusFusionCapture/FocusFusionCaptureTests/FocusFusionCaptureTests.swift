@@ -1357,4 +1357,221 @@ final class FocusFusionCaptureTests: XCTestCase {
         XCTAssertFalse(running)
         XCTAssertTrue(coordinator.isPreviewPaused)
     }
+
+    func testCalibrationLUTAndDiopterScheduleSupportZeroDiopterInfinity() throws {
+        let lut = CalibrationLUT(
+            schemaVersion: "1.0",
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2",
+            cameraPosition: "back_wide",
+            focusOperator: "modified_laplacian",
+            filterMode: "guided",
+            workingResolution: [640, 480],
+            modelType: "affine_inv_depth",
+            coefficients: .init(a: -15.7434, b: 13.1352, c: 0.0),
+            domain: .init(uMin: 0.0, uMax: 1.0, minDepthM: 0.25, maxDepthM: 5.0, minDiopter: 0.0, maxDiopter: 4.0),
+            breathingPrior: .init(slope: -0.08, intercept: 1.05),
+            fitDiagnostics: nil
+        )
+
+        let range = try XCTUnwrap(lut.calibratedDiopterRange)
+        XCTAssertEqual(range.lowerBound, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(range.upperBound, 4.0, accuracy: 1e-6)
+
+        let infLens = try lut.lensPosition(forDiopter: 0.0)
+        XCTAssertEqual(Double(infLens), 13.1352 / 15.7434, accuracy: 1e-3)
+        XCTAssertEqual(lut.evaluate(lensPosition: 0.95), Float.greatestFiniteMagnitude)
+
+        let steps = try DiopterSchedule.build(frameCount: 12, nearDiopter: 4.0, farDiopter: 0.0, calibration: lut)
+        XCTAssertEqual(steps.count, 12)
+        XCTAssertEqual(steps.first?.targetDiopter ?? -1, 4.0, accuracy: 1e-6)
+        XCTAssertEqual(steps.last?.targetDiopter ?? -1, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(steps.last?.lensPosition ?? -1, infLens, accuracy: 1e-4)
+    }
+
+    func testPerCameraCalibrationLUTStorageIsolation() throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("lut_per_camera_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let wideLUT = CalibrationLUT(
+            schemaVersion: "1.0",
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2",
+            cameraPosition: "back_wide",
+            focusOperator: "modified_laplacian",
+            filterMode: "guided",
+            workingResolution: [640, 480],
+            modelType: "affine_inv_depth",
+            coefficients: .init(a: -15.7434, b: 13.1352, c: 0.0),
+            domain: .init(uMin: 0.0, uMax: 1.0, minDepthM: 0.25, maxDepthM: 5.0, minDiopter: 0.0, maxDiopter: 4.0),
+            breathingPrior: .init(slope: -0.08, intercept: 1.05),
+            fitDiagnostics: nil
+        )
+        let teleLUT = CalibrationLUT(
+            schemaVersion: "1.0",
+            deviceModel: "iPhone 13 Pro",
+            machineId: "iPhone14,2",
+            cameraPosition: "back_telephoto",
+            focusOperator: "modified_laplacian",
+            filterMode: "guided",
+            workingResolution: [640, 480],
+            modelType: "affine_inv_depth",
+            coefficients: .init(a: -10.0, b: 8.0, c: 0.0),
+            domain: .init(uMin: 0.0, uMax: 1.0, minDepthM: 0.25, maxDepthM: 5.0, minDiopter: 0.0, maxDiopter: 4.0),
+            breathingPrior: .init(slope: 0.0, intercept: 1.0),
+            fitDiagnostics: nil
+        )
+
+        let wideURL = try CalibrationLUT.saveActive(wideLUT, to: tmpDir)
+        let teleURL = try CalibrationLUT.saveActive(teleLUT, to: tmpDir)
+        XCTAssertNotEqual(wideURL, teleURL)
+        XCTAssertEqual(CalibrationLUT.loadActive(machineId: "iPhone14,2", cameraPosition: "back_wide", overrideDirectory: tmpDir)?.coefficients.a, -15.7434)
+        XCTAssertEqual(CalibrationLUT.loadActive(machineId: "iPhone14,2", cameraPosition: "back_telephoto", overrideDirectory: tmpDir)?.coefficients.a, -10.0)
+
+        try CalibrationLUT.resetActive(for: "back_telephoto", in: tmpDir)
+        XCTAssertNil(CalibrationLUT.loadUserOverride(for: "back_telephoto", in: tmpDir))
+        XCTAssertNotNil(CalibrationLUT.loadUserOverride(for: "back_wide", in: tmpDir))
+    }
+
+    func testMixedFiniteAndGreatestFiniteMagnitudeDepthHandling() throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("inf_depth_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let depthURL = tmpDir.appendingPathComponent("dff_depth.bin")
+        let depths: [Float] = [1.0, 2.0, Float.greatestFiniteMagnitude, 4.0]
+        try DffDepthBinary.write(depthMeters: depths, width: 2, height: 2, to: depthURL)
+        let stats = try DffDepthBinary.validate(url: depthURL, expectedWidth: 2, expectedHeight: 2)
+        XCTAssertEqual(stats.minDepthM, 1.0)
+        XCTAssertEqual(stats.maxDepthM, Float.greatestFiniteMagnitude)
+
+        let intr = CameraIntrinsicsMetadata(width: 2, height: 2, matrix3x3RowMajor: [1, 0, 0, 0, 1, 0, 0, 0, 1], referenceDimensions: [2, 2])
+        let metrics = DepthMetricsAndPreview.evaluate(
+            sceneId: "inf_test",
+            dffDepth: depths,
+            rgbIntrinsics: intr,
+            lidarDepth: [1.0, 2.0, 3.0, 4.0],
+            lidarConfidence: [2, 2, 2, 2],
+            lidarIntrinsics: intr
+        )
+        XCTAssertEqual(metrics?.validPixelCount, 3)
+        XCTAssertEqual(metrics?.absRel ?? -1, 0.0, accuracy: 1e-6)
+
+        XCTAssertEqual(FocusImageRenderer.blurRadius(forDepth: Float.greatestFiniteMagnitude, distance: 1.0, range: 0.2, strength: 6.0), 6)
+    }
+
+    func testSceneBundleWriterDeleteBundlesRemovesSelectedDirectories() throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("delete_bundles_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let dir1 = tmpRoot.appendingPathComponent("scene_20261206_000001_aaaaaa", isDirectory: true)
+        let dir2 = tmpRoot.appendingPathComponent("scene_20261206_000002_bbbbbb", isDirectory: true)
+        let dir3 = tmpRoot.appendingPathComponent("scene_20261206_000003_cccccc", isDirectory: true)
+        for dir in [dir1, dir2, dir3] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("test".utf8).write(to: dir.appendingPathComponent("marker.txt"))
+        }
+
+        let listed = SceneBundleWriter.listSavedBundles(in: tmpRoot)
+        XCTAssertEqual(Set(listed.map(\.id)), [dir1.lastPathComponent, dir2.lastPathComponent, dir3.lastPathComponent])
+
+        let targets = listed.filter { $0.id == dir1.lastPathComponent || $0.id == dir3.lastPathComponent }
+        let result = SceneBundleWriter.deleteBundles(targets)
+
+        XCTAssertTrue(result.allSucceeded)
+        XCTAssertEqual(Set(result.deletedIds), [dir1.lastPathComponent, dir3.lastPathComponent])
+        XCTAssertFalse(fm.fileExists(atPath: dir1.path))
+        XCTAssertTrue(fm.fileExists(atPath: dir2.path))
+        XCTAssertFalse(fm.fileExists(atPath: dir3.path))
+
+        let remaining = SceneBundleWriter.listSavedBundles(in: tmpRoot)
+        XCTAssertEqual(remaining.map(\.id), [dir2.lastPathComponent])
+
+        // Deleting an already-removed bundle succeeds idempotently.
+        let idempotentResult = SceneBundleWriter.deleteBundles(targets)
+        XCTAssertTrue(idempotentResult.allSucceeded)
+    }
+
+    @MainActor
+    func testCoordinatorDeleteBundlesReconcilesStateAndGuardsBusyPhase() async throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("coord_delete_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let dirOlder = tmpRoot.appendingPathComponent("scene_20261206_000001_older1", isDirectory: true)
+        try fm.createDirectory(at: dirOlder, withIntermediateDirectories: true)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let dirNewer = tmpRoot.appendingPathComponent("scene_20261206_000002_newer2", isDirectory: true)
+        try fm.createDirectory(at: dirNewer, withIntermediateDirectories: true)
+
+        var running = false
+        let coordinator = CameraSessionCoordinator(
+            hasStartedForTesting: true,
+            previewSessionController: .init(
+                isRunning: { running },
+                start: { running = true },
+                stop: { running = false }
+            )
+        )
+        coordinator.phase = .ready
+        await coordinator.waitForPendingPreviewSync()
+        coordinator.lastSavedBundle = nil
+        coordinator.lastExportedSceneId = nil
+        coordinator.lastDepthPreview = nil
+        coordinator.refreshSavedBundles(in: tmpRoot)
+
+        XCTAssertEqual(coordinator.savedBundles.map(\.id), [dirNewer.lastPathComponent, dirOlder.lastPathComponent])
+        XCTAssertEqual(coordinator.lastSavedBundle?.id, dirNewer.lastPathComponent)
+        XCTAssertEqual(coordinator.lastExportedSceneId, dirNewer.lastPathComponent)
+
+        let dummyImage = UIImage()
+        coordinator.lastDepthPreview = DepthPreviewPackage(
+            sceneId: dirNewer.lastPathComponent,
+            rgbImage: nil,
+            dffColorImage: dummyImage,
+            lidarColorImage: dummyImage,
+            minMeters: 0.5,
+            maxMeters: 3.0,
+            metrics: nil,
+            reconstructionLatencyMs: nil,
+            memorySnapshot: nil
+        )
+
+        // Busy phase blocks deletion and keeps bundles on disk.
+        coordinator.phase = .runningDfF
+        if let newest = coordinator.savedBundles.first {
+            let busyResult = await coordinator.deleteBundles([newest], in: tmpRoot)
+            XCTAssertFalse(busyResult.allSucceeded)
+            XCTAssertTrue(busyResult.deletedIds.isEmpty)
+            XCTAssertTrue(fm.fileExists(atPath: dirNewer.path))
+        } else {
+            XCTFail("Expected savedBundles to contain newest bundle")
+        }
+
+        // Ready phase deletes newest bundle and reconciles latest references.
+        coordinator.phase = .ready
+        let newestBundle = try XCTUnwrap(coordinator.savedBundles.first(where: { $0.id == dirNewer.lastPathComponent }))
+        let deleteNewestResult = await coordinator.deleteBundles([newestBundle], in: tmpRoot)
+        XCTAssertTrue(deleteNewestResult.allSucceeded)
+        XCTAssertEqual(coordinator.savedBundles.map(\.id), [dirOlder.lastPathComponent])
+        XCTAssertEqual(coordinator.lastSavedBundle?.id, dirOlder.lastPathComponent)
+        XCTAssertEqual(coordinator.lastExportedSceneId, dirOlder.lastPathComponent)
+        XCTAssertNil(coordinator.lastDepthPreview)
+        XCTAssertFalse(fm.fileExists(atPath: dirNewer.path))
+
+        // Deleting the last remaining bundle clears savedBundles and latest references.
+        let olderBundle = try XCTUnwrap(coordinator.savedBundles.first)
+        let deleteLastResult = await coordinator.deleteBundles([olderBundle], in: tmpRoot)
+        XCTAssertTrue(deleteLastResult.allSucceeded)
+        XCTAssertTrue(coordinator.savedBundles.isEmpty)
+        XCTAssertNil(coordinator.lastSavedBundle)
+        XCTAssertNil(coordinator.lastExportedSceneId)
+        XCTAssertFalse(fm.fileExists(atPath: dirOlder.path))
+    }
 }

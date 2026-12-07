@@ -28,7 +28,7 @@ enum DiopterSchedule {
     static let maxFrameCount = 24
     static let defaultFrameCount = 24
     static let defaultNearDiopter: Double = 4.0 // 0.25 m
-    static let defaultFarDiopter: Double = 0.2  // 5.0 m
+    static let defaultFarDiopter: Double = 0.0  // infinity (0.0 D)
 
     /// Generates diopter-spaced steps and maps them through the camera's calibrated lens-position curve.
     static func build(
@@ -45,6 +45,7 @@ enum DiopterSchedule {
         }
         guard nearDiopter.isFinite,
               farDiopter.isFinite,
+              farDiopter >= 0.0,
               nearDiopter > farDiopter else {
             throw DiopterScheduleError.invalidDistanceRange
         }

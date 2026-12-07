@@ -298,10 +298,10 @@ final class FocusCalibrationViewModel: ObservableObject {
             return
         }
         do {
-            try CalibrationLUT.saveActive(candidate)
+            let savedURL = try CalibrationLUT.saveActive(candidate)
             coordinator.refreshActiveCalibrationStatus()
             errorMessage = nil
-            statusBanner = "Activated \(candidate.modelType) in Documents/calibration_lut.json."
+            statusBanner = "Activated \(candidate.modelType) in Documents/\(savedURL.lastPathComponent)."
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -310,7 +310,7 @@ final class FocusCalibrationViewModel: ObservableObject {
     func exportLUT(_ lut: CalibrationLUT) {
         do {
             let data = try lut.exportData()
-            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("calibration_lut.json")
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("calibration_lut_\(lut.cameraPosition).json")
             try data.write(to: dest, options: .atomic)
             exportURL = dest
         } catch {
@@ -320,10 +320,10 @@ final class FocusCalibrationViewModel: ObservableObject {
 
     func resetToBundledDefault(coordinator: CameraSessionCoordinator) {
         do {
-            try CalibrationLUT.resetActive()
+            try CalibrationLUT.resetActive(for: currentCameraPosition)
             coordinator.refreshActiveCalibrationStatus()
             errorMessage = nil
-            statusBanner = "Removed user override; reverted to bundled default calibration."
+            statusBanner = "Removed user override for \(currentCameraPosition); reverted to bundled default calibration."
         } catch {
             errorMessage = error.localizedDescription
         }

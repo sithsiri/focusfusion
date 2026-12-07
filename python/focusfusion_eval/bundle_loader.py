@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -464,6 +464,7 @@ def load_and_validate_scene(
     min_stratum_pixels: int = 100,
     low_texture_grad_threshold: float = 0.012,
     handheld_motion_threshold_px: float = 6.0,
+    keep_frames: bool = True,
 ) -> LoadedBenchmarkScene:
     """Load and validate a Scene Bundle v1 directory onto the canonical (H_rgb, W_rgb) grid."""
     root = Path(bundle_dir)
@@ -541,6 +542,8 @@ def load_and_validate_scene(
         low_texture_grad_threshold=low_texture_grad_threshold,
         handheld_motion_threshold_px=handheld_motion_threshold_px,
     )
+    if not keep_frames:
+        bundle = replace(bundle, frames=())
 
     return LoadedBenchmarkScene(
         bundle=bundle,
@@ -585,6 +588,7 @@ def discover_and_validate_scenes(
     min_stratum_pixels: int = 100,
     low_texture_grad_threshold: float = 0.012,
     handheld_motion_threshold_px: float = 6.0,
+    keep_frames: bool = True,
 ) -> tuple[list[LoadedBenchmarkScene], list[BundleValidationError]]:
     """Load all Scene Bundles, isolating per-scene validation failures instead of crashing."""
     scenes: list[LoadedBenchmarkScene] = []
@@ -600,6 +604,7 @@ def discover_and_validate_scenes(
                     min_stratum_pixels=min_stratum_pixels,
                     low_texture_grad_threshold=low_texture_grad_threshold,
                     handheld_motion_threshold_px=handheld_motion_threshold_px,
+                    keep_frames=keep_frames,
                 )
             )
         except BundleValidationError as err:

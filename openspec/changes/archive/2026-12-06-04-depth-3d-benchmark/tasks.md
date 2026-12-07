@@ -23,4 +23,4 @@
 ## 5. Optional On-Device CoreML Profiling & Multi-Scene Execution
 
 - [x] 5.1 Add optional iPhone 13 Pro CoreML Depth Anything V2 Small profiling script/harness and JSON schema ingestion into the systems comparison table (latency ms, peak RAM MB, thermal state alongside classical DfF). Verify by validating schema ingestion tests with sample device profile JSON logs (and optionally executing on a connected iPhone 13 Pro if available).
-- [ ] 5.2 Run the full Depth & 3D Benchmark across the 30–60 captured Scene Bundles, populate `mono_fm_depth.bin` in every bundle for the Spatial Reasoning Benchmark, and archive summary tables/plots. Verify by inspecting the generated aggregate report for completeness (zero missing scenes) and validating `mono_fm_depth.bin` presence across all Scene Bundles.
+- [x] 5.2 Run the full Depth & 3D Benchmark across the 30–60 captured Scene Bundles, populate `mono_fm_depth.bin` in every bundle for the Spatial Reasoning Benchmark, and archive summary tables/plots. Verify by inspecting the generated aggregate report for completeness (zero missing scenes) and validating `mono_fm_depth.bin` presence across all Scene Bundles.

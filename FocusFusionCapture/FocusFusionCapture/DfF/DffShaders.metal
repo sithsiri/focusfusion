@@ -594,9 +594,9 @@ kernel void evaluateLutWorking(
     }
     float u = clamp(lensMap.read(gid).r, params.uMin, params.uMax);
     float invD = params.a * u + params.b + params.c * u * u;
-    float clampedInvD = clamp(invD, params.minDiopter, params.maxDiopter);
-    float d = 1.0f / clampedInvD;
-    depthWorking.write(float4(d, 0.0f, 0.0f, 1.0f), gid);
+    float minD = max(params.minDiopter, 0.0f);
+    float clampedInvD = clamp(invD, minD, params.maxDiopter);
+    depthWorking.write(float4(clampedInvD, 0.0f, 0.0f, 1.0f), gid);
 }
 
 kernel void upsampleDepthToFloatBuffer(
@@ -613,6 +613,7 @@ kernel void upsampleDepthToFloatBuffer(
         (float(gid.x) + 0.5f) / float(params.outWidth),
         (float(gid.y) + 0.5f) / float(params.outHeight)
     );
-    float d = depthWorking.sample(s, uv).r;
+    float invD = depthWorking.sample(s, uv).r;
+    float d = (invD <= 0.0f) ? FLT_MAX : (1.0f / invD);
     outDepthBuffer[gid.y * params.outWidth + gid.x] = d;
 }

@@ -16,12 +16,28 @@ struct DeviceMetadata: Codable, Sendable, Equatable {
     let machineId: String
     let osVersion: String
     let ramBytes: UInt64
+    let cameraPosition: String?
+
+    init(
+        model: String,
+        machineId: String,
+        osVersion: String,
+        ramBytes: UInt64,
+        cameraPosition: String? = nil
+    ) {
+        self.model = model
+        self.machineId = machineId
+        self.osVersion = osVersion
+        self.ramBytes = ramBytes
+        self.cameraPosition = cameraPosition
+    }
 
     enum CodingKeys: String, CodingKey {
         case model
         case machineId = "machine_id"
         case osVersion = "os_version"
         case ramBytes = "ram_bytes"
+        case cameraPosition = "camera_position"
     }
 }
 
