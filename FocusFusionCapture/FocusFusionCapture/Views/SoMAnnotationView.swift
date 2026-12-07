@@ -405,9 +405,12 @@ struct SoMAnnotationView: View {
                 Button {
                     viewModel.saveMarkers()
                 } label: {
-                    Label("Save som_markers.json", systemImage: "square.and.arrow.down")
+                    Label("Save Markers", systemImage: "square.and.arrow.down")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel("Save som_markers.json")
                 .buttonStyle(.bordered)
                 .disabled(viewModel.bundleInput == nil)
 
@@ -416,6 +419,8 @@ struct SoMAnnotationView: View {
                     showVQASheet = true
                 } label: {
                     Label("Evaluate VLM", systemImage: "cpu")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)

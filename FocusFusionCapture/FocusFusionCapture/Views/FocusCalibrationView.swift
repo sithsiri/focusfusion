@@ -340,6 +340,10 @@ struct FocusCalibrationView: View {
     @StateObject private var viewModel = FocusCalibrationViewModel()
     @Environment(\.dismiss) private var dismiss
 
+    private var isCoveredByChildSheet: Bool {
+        viewModel.showDepthComparisonSheet || viewModel.exportURL != nil
+    }
+
     private var exportItemBinding: Binding<ExportableCalibrationFile?> {
         Binding(
             get: { viewModel.exportURL.map { ExportableCalibrationFile(url: $0) } },
@@ -384,6 +388,12 @@ struct FocusCalibrationView: View {
                     DepthComparisonView(package: pkg)
                 }
             }
+        }
+        .onChange(of: isCoveredByChildSheet) { _, covered in
+            coordinator.setPreviewPaused(covered, reason: "calibrationOverlay")
+        }
+        .onDisappear {
+            coordinator.setPreviewPaused(false, reason: "calibrationOverlay")
         }
     }
 
@@ -433,6 +443,8 @@ struct FocusCalibrationView: View {
                         viewModel.exportLUT(lut)
                     } label: {
                         Label("Export Active LUT", systemImage: "square.and.arrow.up")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .buttonStyle(.bordered)
 
@@ -441,6 +453,8 @@ struct FocusCalibrationView: View {
                             viewModel.resetToBundledDefault(coordinator: coordinator)
                         } label: {
                             Label("Reset to Default", systemImage: "arrow.counterclockwise")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .buttonStyle(.bordered)
                     }
@@ -849,6 +863,8 @@ struct FocusCalibrationView: View {
                         viewModel.activateCandidate(coordinator: coordinator)
                     } label: {
                         Label("Activate Calibration", systemImage: "checkmark.seal.fill")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -858,6 +874,8 @@ struct FocusCalibrationView: View {
                         viewModel.exportLUT(candidate)
                     } label: {
                         Label("Export LUT", systemImage: "square.and.arrow.up")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .buttonStyle(.bordered)
                 }

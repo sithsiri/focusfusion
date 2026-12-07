@@ -8,6 +8,7 @@ private struct ContentDirectVQAItem: Identifiable {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var coordinator = CameraSessionCoordinator()
     @State private var showBundleSheet = false
     @State private var showCalibrationSheet = false
@@ -18,6 +19,10 @@ struct ContentView: View {
     @State private var shareBundle: SavedSceneBundle?
     @State private var isRerunningLastDfF = false
     @State private var hudRerunError: String?
+
+    private var isCoveringSheetPresented: Bool {
+        somBundle != nil || directVQAItem != nil || showDepthSheet || showLogsSheet || shareBundle != nil
+    }
 
     var body: some View {
         ZStack {
@@ -36,6 +41,19 @@ struct ContentView: View {
         }
         .task {
             await coordinator.start()
+        }
+        .onChange(of: isCoveringSheetPresented) { _, covered in
+            coordinator.setPreviewPaused(covered, reason: "contentSheet")
+        }
+        .onChange(of: showBundleSheet) { _, isPresented in
+            if !isPresented {
+                coordinator.setPreviewPaused(false, reason: "bundleList")
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await coordinator.resumeCaptureSessionIfNeeded() }
+            }
         }
         .sheet(isPresented: $showBundleSheet) {
             BundleListView(
@@ -244,23 +262,27 @@ struct ContentView: View {
                                         .controlSize(.mini)
                                 } else {
                                     Label("Rerun DfF", systemImage: "arrow.clockwise")
+                                        .lineLimit(1)
                                 }
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.bordered)
                             .tint(.mint)
                             .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(isRerunningLastDfF || coordinator.phase.isBusy || coordinator.isBatchDffRunning)
 
                             Button {
                                 openVQA(for: bundle)
                             } label: {
                                 Label("VQA", systemImage: "sparkles")
+                                    .lineLimit(1)
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.bordered)
                             .tint(.yellow)
                             .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(coordinator.isBatchDffRunning)
 
                             Spacer(minLength: 0)
@@ -269,10 +291,12 @@ struct ContentView: View {
                                 shareBundle = bundle
                             } label: {
                                 Label("Export", systemImage: "square.and.arrow.up")
+                                    .lineLimit(1)
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                 }

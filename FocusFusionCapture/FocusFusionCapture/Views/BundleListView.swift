@@ -144,6 +144,11 @@ struct BundleListView: View {
     @State private var selectedBundleIds: Set<String> = []
     @State private var batchSummaryToShow: BatchDffSummary?
     @State private var statusesByBundleId: [String: BundlePipelineStatus] = [:]
+    @State private var isViewVisible = false
+
+    private func updatePreviewPauseState() {
+        coordinator.setPreviewPaused(isViewVisible && !showCalibrationSheet, reason: "bundleList")
+    }
 
     private var isAnyOperationBusy: Bool {
         loadingBundleId != nil || rerunningBundleId != nil || coordinator.phase.isBusy || coordinator.isBatchDffRunning
@@ -193,30 +198,45 @@ struct BundleListView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !bundles.isEmpty && !isSelectingForBatch {
-                        Button("Rerun All") {
-                            startBatchRerun(for: bundles)
+                    Menu {
+                        Button {
+                            showCalibrationSheet = true
+                        } label: {
+                            Label("Calibrate Focus", systemImage: "slider.horizontal.3")
                         }
                         .disabled(isAnyOperationBusy)
-                    }
 
-                    Button {
-                        showCalibrationSheet = true
+                        if !bundles.isEmpty && !isSelectingForBatch {
+                            Button {
+                                startBatchRerun(for: bundles)
+                            } label: {
+                                Label("Rerun All DfF", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(isAnyOperationBusy)
+                        }
+
+                        Button {
+                            onRefresh()
+                            refreshStatuses()
+                        } label: {
+                            Label("Refresh List", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(coordinator.isBatchDffRunning)
                     } label: {
-                        Label("Calibrate", systemImage: "slider.horizontal.3")
+                        Label("Actions", systemImage: "ellipsis.circle")
                     }
-                    .disabled(isAnyOperationBusy)
+                    .accessibilityLabel("Bundle list actions")
 
                     Button("Done") {
                         dismiss()
                     }
                 }
             }
-            .onAppear {
-                refreshStatuses()
-            }
             .onChange(of: bundles) { _, _ in
                 refreshStatuses()
+            }
+            .onChange(of: showCalibrationSheet) { _, _ in
+                updatePreviewPauseState()
             }
             .sheet(isPresented: $showCalibrationSheet) {
                 FocusCalibrationView(coordinator: coordinator)
@@ -265,6 +285,15 @@ struct BundleListView: View {
             .sheet(item: $batchSummaryToShow) { summary in
                 BatchDffSummarySheet(summary: summary)
             }
+        }
+        .onAppear {
+            isViewVisible = true
+            updatePreviewPauseState()
+            refreshStatuses()
+        }
+        .onDisappear {
+            isViewVisible = false
+            updatePreviewPauseState()
         }
     }
 
@@ -344,6 +373,7 @@ struct BundleListView: View {
                         Text(bundle.id)
                             .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .truncationMode(.middle)
 
                         Spacer(minLength: 4)
@@ -435,45 +465,42 @@ struct BundleListView: View {
                 }
 
                 if !isSelectingForBatch {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Button {
                             openDepth(for: bundle, forceRerun: false)
                         } label: {
-                            if loadingBundleId == bundle.id {
-                                HStack(spacing: 4) {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                    Text("Depth")
-                                }
-                            } else {
-                                Label("Depth", systemImage: "square.split.2x1")
-                            }
+                            actionPillLabel(
+                                title: "Depth",
+                                systemImage: "square.split.2x1",
+                                tint: .accentColor,
+                                isLoading: loadingBundleId == bundle.id
+                            )
                         }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.borderless)
                         .disabled(isAnyOperationBusy)
 
                         Button {
                             activeFocusBundle = bundle
                         } label: {
-                            Label("Refocus", systemImage: "camera.macro")
+                            actionPillLabel(
+                                title: "Refocus",
+                                systemImage: "camera.macro",
+                                tint: .purple
+                            )
                         }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(.purple)
-                        .controlSize(.small)
+                        .buttonStyle(.borderless)
                         .disabled(isAnyOperationBusy)
 
                         Button {
                             openVQA(for: bundle)
                         } label: {
-                            Label("VQA", systemImage: "sparkles")
+                            actionPillLabel(
+                                title: "VQA",
+                                systemImage: "sparkles",
+                                tint: status?.somMarkerCount != nil ? .indigo : .primary
+                            )
                         }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(status?.somMarkerCount != nil ? .indigo : .primary)
-                        .controlSize(.small)
+                        .buttonStyle(.borderless)
                         .disabled(coordinator.isBatchDffRunning)
 
                         Spacer(minLength: 0)
@@ -481,6 +508,7 @@ struct BundleListView: View {
                         if rerunningBundleId == bundle.id {
                             ProgressView()
                                 .controlSize(.small)
+                                .padding(.horizontal, 6)
                         } else {
                             Menu {
                                 Button {
@@ -503,11 +531,15 @@ struct BundleListView: View {
                                     Label("Share Bundle", systemImage: "square.and.arrow.up")
                                 }
                             } label: {
-                                Label("More", systemImage: "ellipsis.circle")
-                                    .labelStyle(.iconOnly)
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(.secondary.opacity(0.14), in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.borderless)
                             .accessibilityLabel("More actions for \(bundle.id)")
                         }
                     }
@@ -557,6 +589,30 @@ struct BundleListView: View {
                 Label("Share Bundle", systemImage: "square.and.arrow.up")
             }
         }
+    }
+
+    private func actionPillLabel(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        isLoading: Bool = false
+    ) -> some View {
+        HStack(spacing: 4) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                Image(systemName: systemImage)
+            }
+            Text(title)
+                .lineLimit(1)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.14), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func badgeView(label: String, tint: Color) -> some View {

@@ -1202,4 +1202,159 @@ final class FocusFusionCaptureTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(buffer, [])
         return buffer
     }
+
+    @MainActor
+    func testCoveringUIPausesAndResumesPreviewSession() async {
+        var running = true
+        var startCount = 0
+        var stopCount = 0
+
+        let coordinator = CameraSessionCoordinator(
+            hasStartedForTesting: true,
+            previewSessionController: .init(
+                isRunning: { running },
+                start: {
+                    startCount += 1
+                    running = true
+                },
+                stop: {
+                    stopCount += 1
+                    running = false
+                }
+            )
+        )
+        coordinator.phase = .ready
+
+        coordinator.setPreviewPaused(true, reason: "bundleList")
+        await coordinator.waitForPendingPreviewSync()
+
+        XCTAssertFalse(running)
+        XCTAssertTrue(coordinator.isPreviewPaused)
+        XCTAssertEqual(stopCount, 1)
+        XCTAssertEqual(startCount, 0)
+
+        // Calling resumeCaptureSessionIfNeeded while a covering UI is open must stay paused.
+        await coordinator.resumeCaptureSessionIfNeeded()
+        XCTAssertFalse(running)
+        XCTAssertTrue(coordinator.isPreviewPaused)
+        XCTAssertEqual(startCount, 0)
+
+        // Dismissing the covering UI resumes the preview.
+        coordinator.setPreviewPaused(false, reason: "bundleList")
+        await coordinator.waitForPendingPreviewSync()
+
+        XCTAssertTrue(running)
+        XCTAssertFalse(coordinator.isPreviewPaused)
+        XCTAssertEqual(startCount, 1)
+    }
+
+    @MainActor
+    func testOverlappingPauseReasonsAndDeferredPauseDuringBusyPhase() async {
+        var running = true
+        var startCount = 0
+        var stopCount = 0
+
+        let coordinator = CameraSessionCoordinator(
+            hasStartedForTesting: true,
+            previewSessionController: .init(
+                isRunning: { running },
+                start: {
+                    startCount += 1
+                    running = true
+                },
+                stop: {
+                    stopCount += 1
+                    running = false
+                }
+            )
+        )
+        coordinator.captureMode = .singleSession
+        coordinator.phase = .probing
+
+        // Opening a covering sheet mid-probe must not stop the session until probing finishes.
+        coordinator.setPreviewPaused(true, reason: "bundleList")
+        await coordinator.waitForPendingPreviewSync()
+        XCTAssertTrue(running)
+        XCTAssertEqual(stopCount, 0)
+
+        // Finishing probe transitions to .ready and pauses automatically.
+        coordinator.phase = .ready
+        await coordinator.waitForPendingPreviewSync()
+        XCTAssertFalse(running)
+        XCTAssertTrue(coordinator.isPreviewPaused)
+        XCTAssertEqual(stopCount, 1)
+
+        // Live LiDAR coverage samples are ignored while preview is paused.
+        let sample = LidarCoverageDiagnostics(validCount: 10, totalCount: 100, validFraction: 0.10, minMeters: 0.72, medianMeters: 0.75)
+        coordinator.applyLiveLidarCoverageSample(sample)
+        XCTAssertNil(coordinator.liveLidarCoverage)
+
+        // Adding a second covering reason keeps preview paused when the first clears.
+        coordinator.setPreviewPaused(true, reason: "calibrationOverlay")
+        coordinator.setPreviewPaused(false, reason: "bundleList")
+        await coordinator.waitForPendingPreviewSync()
+        XCTAssertFalse(running)
+        XCTAssertTrue(coordinator.isPreviewPaused)
+        XCTAssertEqual(startCount, 0)
+
+        coordinator.setPreviewPaused(false, reason: "calibrationOverlay")
+        await coordinator.waitForPendingPreviewSync()
+        XCTAssertTrue(running)
+        XCTAssertFalse(coordinator.isPreviewPaused)
+        XCTAssertEqual(startCount, 1)
+    }
+
+    @MainActor
+    func testRapidPreviewPauseToggleConvergesWithoutConcurrentTransitions() async {
+        var running = true
+        var activeTransitions = 0
+        var maxConcurrentTransitions = 0
+        var stopCalls = 0
+        var startCalls = 0
+        var coordinator: CameraSessionCoordinator!
+
+        coordinator = CameraSessionCoordinator(
+            hasStartedForTesting: true,
+            previewSessionController: .init(
+                isRunning: { running },
+                start: {
+                    startCalls += 1
+                    activeTransitions += 1
+                    maxConcurrentTransitions = max(maxConcurrentTransitions, activeTransitions)
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    running = true
+                    activeTransitions -= 1
+                },
+                stop: {
+                    stopCalls += 1
+                    activeTransitions += 1
+                    maxConcurrentTransitions = max(maxConcurrentTransitions, activeTransitions)
+                    // Simulate user dismissing the sheet while stop() is still in flight on the first call.
+                    if stopCalls == 1 {
+                        coordinator.setPreviewPaused(false, reason: "contentSheet")
+                    }
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    running = false
+                    activeTransitions -= 1
+                }
+            )
+        )
+        coordinator.phase = .ready
+
+        coordinator.setPreviewPaused(true, reason: "contentSheet")
+        await coordinator.waitForPendingPreviewSync()
+
+        XCTAssertEqual(maxConcurrentTransitions, 1)
+        XCTAssertEqual(stopCalls, 1)
+        XCTAssertEqual(startCalls, 1)
+        XCTAssertTrue(running)
+        XCTAssertFalse(coordinator.isPreviewPaused)
+
+        coordinator.setPreviewPaused(true, reason: "contentSheet")
+        await coordinator.waitForPendingPreviewSync()
+        XCTAssertEqual(maxConcurrentTransitions, 1)
+        XCTAssertEqual(stopCalls, 2)
+        XCTAssertFalse(running)
+        XCTAssertTrue(coordinator.isPreviewPaused)
+    }
 }

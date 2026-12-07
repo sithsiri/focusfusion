@@ -197,6 +197,8 @@ struct VQAEvaluationView: View {
                     )
                 } label: {
                     Label("Run Selected", systemImage: "play.fill")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -211,9 +213,12 @@ struct VQAEvaluationView: View {
                         generationConfig: VLMGenerationConfig(maxTokens: maxTokens, temperature: 0.0)
                     )
                 } label: {
-                    Label("Run All 5 Conditions", systemImage: "list.bullet.rectangle")
+                    Label("Run All 5", systemImage: "list.bullet.rectangle")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel("Run All 5 Conditions")
                 .buttonStyle(.borderedProminent)
                 .disabled(workflow.isRunning)
             }
@@ -386,27 +391,33 @@ struct VQAEvaluationView: View {
                                 workflow.rerun(record: rec, markers: markers)
                             } label: {
                                 Label("Rerun", systemImage: "arrow.clockwise")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
                             }
                             .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(workflow.isRunning)
 
                             Button("Load Config") {
                                 applyConfig(from: rec)
                             }
-                            .font(.caption2)
+                            .font(.caption)
+                            .lineLimit(1)
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(workflow.isRunning)
 
                             Button(pinnedBaselineRunId == rec.runId ? "Baseline ✓" : "Compare") {
                                 pinnedBaselineRunId = (pinnedBaselineRunId == rec.runId) ? nil : rec.runId
                             }
-                            .font(.caption2)
+                            .font(.caption)
+                            .lineLimit(1)
                             .buttonStyle(.bordered)
                             .tint(pinnedBaselineRunId == rec.runId ? .orange : .secondary)
-                            .controlSize(.mini)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                         .padding(.top, 2)
                     }

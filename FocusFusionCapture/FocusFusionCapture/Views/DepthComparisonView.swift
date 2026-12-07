@@ -88,6 +88,8 @@ struct DepthComparisonView: View {
                                             Image(systemName: "arrow.clockwise")
                                         }
                                         Text(isRerunning ? "Rerunning DfF..." : "Rerun DfF")
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
                                     }
                                     .frame(maxWidth: .infinity)
                                 }
@@ -101,6 +103,8 @@ struct DepthComparisonView: View {
                                     dismiss()
                                 } label: {
                                     Label("Run VQA", systemImage: "sparkles")
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
                                         .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.bordered)

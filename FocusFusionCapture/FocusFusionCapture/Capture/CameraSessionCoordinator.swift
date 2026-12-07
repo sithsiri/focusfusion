@@ -46,7 +46,12 @@ struct LiveLidarCoverageTracker: Sendable, Equatable {
 @MainActor
 final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var phase: CapturePipelinePhase = .idle {
-        didSet { updateLiveCoverageSamplingState() }
+        didSet {
+            updateLiveCoverageSamplingState()
+            if hasStarted && !phase.isBusy && !isBatchDffRunning {
+                schedulePreviewSync()
+            }
+        }
     }
     @Published var probeDiagnostics: ProbeDiagnostics?
     @Published var captureMode: CaptureMode = .sequentialHandoff {
@@ -72,6 +77,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     @Published var lastCapturedLidarCoverage: LidarCoverageDiagnostics?
     @Published var lastCaptureLidarWarning: String?
     @Published var isLidarFilteringEnabled: Bool = false
+    @Published private(set) var isPreviewPaused: Bool = false
 
     let session = AVCaptureSession()
 
@@ -84,6 +90,15 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     private var cachedMetalDffPipeline: MetalDffPipeline?
     private var batchDffTask: Task<BatchDffSummary, Never>?
     private var batchDffCancelRequested = false
+    private(set) var previewPauseReasons: Set<String> = []
+    private var previewSyncTask: Task<Void, Never>?
+    private let previewSessionControllerOverride: PreviewSessionController?
+
+    struct PreviewSessionController {
+        var isRunning: @MainActor () -> Bool
+        var start: @MainActor () async throws -> Void
+        var stop: @MainActor () async -> Void
+    }
 
     var isBatchDffRunning: Bool {
         batchDffTask != nil
@@ -110,7 +125,16 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     }
 
     override init() {
+        self.previewSessionControllerOverride = nil
         super.init()
+        refreshSavedBundles()
+        refreshActiveCalibrationStatus()
+    }
+
+    init(hasStartedForTesting: Bool, previewSessionController: PreviewSessionController) {
+        self.previewSessionControllerOverride = previewSessionController
+        super.init()
+        self.hasStarted = hasStartedForTesting
         refreshSavedBundles()
         refreshActiveCalibrationStatus()
     }
@@ -301,11 +325,12 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
         batchDffCancelRequested = false
         lastBatchDffSummary = nil
         let previousPhase = phase
-        let shouldResumeCapture = session.isRunning
+        let shouldResumeCapture = isPreviewSessionRunning()
         phase = .runningDfF
+        await waitForPendingPreviewSync()
 
-        if shouldResumeCapture {
-            await stopCaptureSessionForProcessing()
+        if isPreviewSessionRunning() {
+            await stopPreviewSession()
         }
 
         let task = Task<BatchDffSummary, Never> { @MainActor [weak self] in
@@ -875,6 +900,9 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             let staging = try SceneBundleWriter.StagingSession()
             stagingSession = staging
 
+            phase = .lockingAEAWB
+            await waitForPendingPreviewSync()
+
             // Ensure session starts on the right camera for the chosen mode.
             if selectedMode == .singleSession && activeDevice?.uniqueID != lidarDevice.uniqueID {
                 try await configureSessionOnQueue(mode: .lidarWithDepth)
@@ -886,7 +914,6 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             }
 
             // 1. Wait briefly for AE/AWB settle and lock before sweep.
-            phase = .lockingAEAWB
             appendLog("Waiting for AE/AWB settle and locking...")
             await waitForAEAWBSettle(device: sweepDevice, timeoutNs: 450_000_000)
             let (lockedExp, lockedWB) = try await lockAEAndAWB(on: sweepDevice, limitSweepExposure: true)
@@ -1622,7 +1649,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     }
 
     func applyLiveLidarCoverageSample(_ coverage: LidarCoverageDiagnostics) {
-        guard captureMode == .singleSession, phase == .ready else { return }
+        guard captureMode == .singleSession, phase == .ready, previewPauseReasons.isEmpty else { return }
         liveLidarCoverage = coverage
         isLiveLidarLowCoverage = liveCoverageTracker.update(with: coverage)
     }
@@ -1677,12 +1704,99 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
     }
 
     private func updateLiveCoverageSamplingState() {
-        let shouldSample = (captureMode == .singleSession) && (phase == .ready)
+        let shouldSample = (captureMode == .singleSession) && (phase == .ready) && previewPauseReasons.isEmpty
         streamBuffer.setLiveCoverageSamplingEnabled(shouldSample)
         if captureMode != .singleSession {
             liveCoverageTracker.reset()
             liveLidarCoverage = nil
             isLiveLidarLowCoverage = false
+        }
+    }
+
+    // MARK: - Preview Power-Saving Pause/Resume
+
+    /// Pauses or resumes the background camera preview for a named covering UI reason.
+    /// The session stays paused whenever at least one covering reason is active.
+    func setPreviewPaused(_ paused: Bool, reason: String) {
+        let changed: Bool
+        if paused {
+            changed = previewPauseReasons.insert(reason).inserted
+        } else {
+            changed = previewPauseReasons.remove(reason) != nil
+        }
+        guard changed else { return }
+        updateLiveCoverageSamplingState()
+        schedulePreviewSync()
+    }
+
+    func waitForPendingPreviewSync() async {
+        await previewSyncTask?.value
+    }
+
+    private func isPreviewSessionRunning() -> Bool {
+        previewSessionControllerOverride?.isRunning() ?? session.isRunning
+    }
+
+    private func startPreviewSession() async throws {
+        if let override = previewSessionControllerOverride {
+            try await override.start()
+        } else {
+            try await startSessionRunningOnQueue()
+        }
+    }
+
+    private func stopPreviewSession() async {
+        if let override = previewSessionControllerOverride {
+            await override.stop()
+        } else {
+            await stopCaptureSessionForProcessing()
+        }
+    }
+
+    private func schedulePreviewSync() {
+        guard previewSyncTask == nil else { return }
+        previewSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.previewSyncTask = nil }
+
+            while true {
+                guard self.hasStarted, !self.phase.isBusy, !self.isBatchDffRunning else {
+                    return
+                }
+                let shouldRun = self.previewPauseReasons.isEmpty
+                let currentlyRunning = self.isPreviewSessionRunning()
+
+                if shouldRun {
+                    if currentlyRunning {
+                        if self.isPreviewPaused {
+                            self.isPreviewPaused = false
+                        }
+                        return
+                    }
+                    do {
+                        try await self.startPreviewSession()
+                        if self.previewPauseReasons.isEmpty {
+                            self.isPreviewPaused = false
+                            self.appendLog("Resumed AVCaptureSession preview.")
+                        }
+                    } catch {
+                        self.appendLog("Failed to resume AVCaptureSession preview: \(error.localizedDescription)")
+                        if self.previewPauseReasons.isEmpty {
+                            return
+                        }
+                    }
+                } else {
+                    if !currentlyRunning {
+                        if !self.isPreviewPaused {
+                            self.isPreviewPaused = true
+                        }
+                        return
+                    }
+                    await self.stopPreviewSession()
+                    self.isPreviewPaused = true
+                    self.appendLog("Paused AVCaptureSession preview (covering UI active).")
+                }
+            }
         }
     }
 
@@ -1725,7 +1839,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
 
 extension CameraSessionCoordinator: CaptureBufferReleasing {
     var areCaptureAndDffBuffersReleased: Bool {
-        !session.isRunning && cachedMetalDffPipeline == nil && lastDepthPreview == nil && streamBuffer.isBufferEmpty && !isBatchDffRunning
+        !isPreviewSessionRunning() && cachedMetalDffPipeline == nil && lastDepthPreview == nil && streamBuffer.isBufferEmpty && !isBatchDffRunning
     }
 
     func releaseResourcesForVLM() async {
@@ -1733,17 +1847,19 @@ extension CameraSessionCoordinator: CaptureBufferReleasing {
             cancelBatchDff()
             _ = await activeBatch.value
         }
-        await stopCaptureSessionForProcessing()
+        await waitForPendingPreviewSync()
+        await stopPreviewSession()
 
         cachedMetalDffPipeline = nil
         lastDepthPreview = nil
+        isPreviewPaused = true
         appendLog("Released AVCaptureSession and DfF buffers for VLM execution.")
     }
 
     func resumeCaptureSessionIfNeeded() async {
-        guard hasStarted, !phase.isBusy, !session.isRunning else { return }
-        try? await startSessionRunningOnQueue()
-        appendLog("Resumed AVCaptureSession after VLM execution.")
+        guard hasStarted, !phase.isBusy, !isBatchDffRunning, previewPauseReasons.isEmpty else { return }
+        schedulePreviewSync()
+        await waitForPendingPreviewSync()
     }
 }
 
