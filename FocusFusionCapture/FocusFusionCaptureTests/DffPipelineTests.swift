@@ -408,6 +408,128 @@ final class DffPipelineTests: XCTestCase {
         XCTAssertEqual(Int(img.size.height), 60)
     }
 
+    func testConfidenceMaskedTurboOverlayAlphaAndLegacyFallback() throws {
+        let width = 4
+        let height = 2
+        let depths: [Float] = [1.0, 1.5, 2.0, 2.5, 1.2, 1.8, 2.2, 0.0]
+        let confidences: [Float] = [0.10, 0.25, 0.35, 0.80, 0.29, 0.30, 0.90, 0.95]
+
+        let masked = DepthMetricsAndPreview.renderConfidenceMaskedTurboOverlay(
+            depth: depths,
+            confidence: confidences,
+            width: width,
+            height: height,
+            vmin: 0.5,
+            vmax: 3.0,
+            minConfidence: 0.30
+        )
+        let cgMasked = try XCTUnwrap(masked.cgImage)
+        let rgbaMasked = try readRGBA8Bytes(from: cgMasked)
+        // Expected opaque indices: 2 (0.35), 3 (0.80), 5 (0.30), 6 (0.90). Index 7 has invalid depth 0.0.
+        let expectedOpaqueAt030: Set<Int> = [2, 3, 5, 6]
+        for i in 0..<(width * height) {
+            let offset = i * 4
+            if expectedOpaqueAt030.contains(i) {
+                XCTAssertEqual(rgbaMasked[offset + 3], 255, "Pixel \(i) should be opaque")
+            } else {
+                XCTAssertEqual(rgbaMasked[offset], 0)
+                XCTAssertEqual(rgbaMasked[offset + 1], 0)
+                XCTAssertEqual(rgbaMasked[offset + 2], 0)
+                XCTAssertEqual(rgbaMasked[offset + 3], 0, "Pixel \(i) should be transparent")
+            }
+        }
+
+        let unmasked = DepthMetricsAndPreview.renderConfidenceMaskedTurboOverlay(
+            depth: depths,
+            confidence: confidences,
+            width: width,
+            height: height,
+            vmin: 0.5,
+            vmax: 3.0,
+            minConfidence: 0.0
+        )
+        let cgUnmasked = try XCTUnwrap(unmasked.cgImage)
+        let rgbaUnmasked = try readRGBA8Bytes(from: cgUnmasked)
+        for i in 0..<7 {
+            XCTAssertEqual(rgbaUnmasked[i * 4 + 3], 255, "Valid pixel \(i) should be opaque at minConfidence 0")
+        }
+        XCTAssertEqual(rgbaUnmasked[7 * 4 + 3], 0, "Invalid depth pixel remains transparent")
+
+        // Verify DepthMetricsAndPreview.buildPreviewPackage handles missing vs present dff_confidence.bin
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("dff_conf_pkg_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let metaJSON = """
+        {
+          "schema_version": "1.0",
+          "scene_id": "scene_conf_pkg",
+          "created_at_iso8601": "2026-12-12T00:00:00.000Z",
+          "device": { "model": "iPhone 13 Pro", "machine_id": "iPhone14,2", "os_version": "17.0", "ram_bytes": 6000000000 },
+          "probe": { "lidar_device_supports_locked_focus": true, "lidar_lens_position_moved": true, "concurrent_depth_active": true, "notes": "test" },
+          "capture_mode": "single_session",
+          "handoff_duration_ms": null,
+          "intrinsics": {
+            "rgb": { "width": 16, "height": 12, "matrix_3x3_row_major": [16,0,8,0,16,6,0,0,1], "reference_dimensions": [16,12] },
+            "lidar": { "width": 8, "height": 6, "matrix_3x3_row_major": [8,0,4,0,8,3,0,0,1], "reference_dimensions": [8,6] }
+          },
+          "locked_exposure": { "duration_seconds": 0.016, "iso": 100 },
+          "locked_white_balance": { "red_gain": 1.0, "green_gain": 1.0, "blue_gain": 1.0 },
+          "focal_sweep": { "frame_count": 0, "diopter_range": [4.0, 0.2], "frames": [] },
+          "lidar": {
+            "depth_file": "lidar_depth.bin", "confidence_file": "lidar_confidence.bin", "reference_rgb_file": "rgb_reference.png",
+            "width": 8, "height": 6, "depth_dtype": "float32_le", "depth_unit": "meters",
+            "confidence_dtype": "uint8", "confidence_values": [0,1,2], "confidence_source": "depth_data_quality_mapped",
+            "depth_quality": "high", "depth_accuracy": "absolute", "is_filtered": false, "timestamp_ns": 1
+          }
+        }
+        """
+        try Data(metaJSON.utf8).write(to: tmpDir.appendingPathComponent("metadata.json"), options: .atomic)
+        let refPB = try makePatternBGRAPixelBuffer(width: 16, height: 12, shiftX: 0, shiftY: 0, lowTexture: false)
+        try SceneBundleWriter.encodeBGRAPixelBufferToPNG(refPB, destinationURL: tmpDir.appendingPathComponent("rgb_reference.png"))
+        try DffDepthBinary.write(depthMeters: [Float](repeating: 1.5, count: 16 * 12), width: 16, height: 12, to: tmpDir.appendingPathComponent("dff_depth.bin"))
+        try DffDepthBinary.write(depthMeters: [Float](repeating: 1.5, count: 8 * 6), width: 8, height: 6, to: tmpDir.appendingPathComponent("lidar_depth.bin"))
+        try Data(repeating: 2, count: 8 * 6).write(to: tmpDir.appendingPathComponent("lidar_confidence.bin"), options: .atomic)
+
+        let lut = makeTestCalibration()
+        let result = DffReconstructionResult(
+            sceneId: "scene_conf_pkg",
+            dffDepthURL: tmpDir.appendingPathComponent("dff_depth.bin"),
+            outputWidth: 16,
+            outputHeight: 12,
+            workingWidth: 8,
+            workingHeight: 6,
+            latencyMs: 10.0,
+            registrationMs: 2.0,
+            metalComputeMs: 8.0,
+            medianConfidence: 0.5,
+            fallbackFrameCount: 0,
+            memorySnapshot: MemorySnapshot(prePipelineBytes: 10, peakDuringDffBytes: 20, postTeardownBytes: 10),
+            appliedLUT: lut
+        )
+        try DffRunMetadataStore.save(DffRunMetadata.make(result: result, lut: lut), to: tmpDir)
+
+        // Legacy case: no dff_confidence.bin on disk
+        let legacyPkg = try DepthMetricsAndPreview.buildPreviewPackage(bundleURL: tmpDir, previewSize: CGSize(width: 16, height: 12))
+        XCTAssertNil(legacyPkg.dffConfidenceOverlay)
+
+        // Present case: half high-conf (0.8), half low-conf (0.1) at working resolution 8x6
+        var workConf = [Float](repeating: 0.1, count: 8 * 6)
+        for y in 0..<3 {
+            for x in 0..<8 {
+                workConf[y * 8 + x] = 0.8
+            }
+        }
+        try DffDepthBinary.write(depthMeters: workConf, width: 8, height: 6, to: tmpDir.appendingPathComponent("dff_confidence.bin"))
+        let confPkg = try DepthMetricsAndPreview.buildPreviewPackage(bundleURL: tmpDir, previewSize: CGSize(width: 16, height: 12))
+        let overlay = try XCTUnwrap(confPkg.dffConfidenceOverlay)
+        XCTAssertEqual(overlay.width, 16)
+        XCTAssertEqual(overlay.height, 12)
+        XCTAssertEqual(overlay.keptFraction(minConfidence: 0.30), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(overlay.keptFraction(minConfidence: 0.0), 1.0, accuracy: 1e-6)
+    }
+
     func testPortraitBundleUsesPortraitWorkingAndPreviewDimensions() throws {
         guard MTLCreateSystemDefaultDevice() != nil else {
             throw XCTSkip("Metal device unavailable in test host")
@@ -861,6 +983,28 @@ final class DffPipelineTests: XCTestCase {
 
         let rawHashesAfter = try rawCaptureFileHashes(in: sceneDir)
         XCTAssertEqual(rawHashesAfter, rawHashesBefore, "Raw capture files must remain byte-for-byte immutable")
+
+        // 3. Explicit rerun also persists working-resolution dff_confidence.bin and populates overlay data.
+        let confURL = sceneDir.appendingPathComponent("dff_confidence.bin")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: confURL.path))
+        let confValues = try DffDepthBinary.read(from: confURL, width: savedRunMeta.workingWidth, height: savedRunMeta.workingHeight)
+        XCTAssertEqual(confValues.count, savedRunMeta.workingWidth * savedRunMeta.workingHeight)
+        XCTAssertTrue(confValues.allSatisfy { $0.isFinite && $0 >= 0.0 && $0 <= 1.0 })
+        XCTAssertNotNil(rerunPkg.dffConfidenceOverlay)
+
+        // 4. Temporary candidate preview destination does NOT write dff_confidence.bin.
+        let tempPreviewDir = tmpRoot.appendingPathComponent("temp_preview", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempPreviewDir, withIntermediateDirectories: true)
+        let tempPreviewURL = tempPreviewDir.appendingPathComponent("candidate_preview.bin")
+        let pipeline = try MetalDffPipeline()
+        _ = try pipeline.processSceneBundle(
+            at: sceneDir,
+            lut: fixtureLUT,
+            overrideDirectory: overrideDir,
+            destinationURL: tempPreviewURL
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempPreviewURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempPreviewDir.appendingPathComponent("dff_confidence.bin").path))
     }
 
     @MainActor
@@ -989,6 +1133,29 @@ final class DffPipelineTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func readRGBA8Bytes(from cgImage: CGImage) throws -> [UInt8] {
+        let width = cgImage.width
+        let height = cgImage.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        try bytes.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(
+                data: raw.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else {
+                throw XCTSkip("Failed to create CGContext for RGBA verification")
+            }
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return bytes
+    }
 
     private func makePatternBGRAPixelBuffer(
         width: Int,

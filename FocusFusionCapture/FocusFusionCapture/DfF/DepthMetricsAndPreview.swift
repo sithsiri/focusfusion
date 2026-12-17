@@ -24,6 +24,26 @@ struct DepthComparisonMetrics: Codable, Sendable, Equatable {
     }
 }
 
+struct DffConfidenceOverlayData: Sendable, Equatable {
+    let width: Int
+    let height: Int
+    let depths: [Float]
+    let confidences: [Float]
+
+    func keptFraction(minConfidence: Float) -> Double {
+        guard !depths.isEmpty, depths.count == confidences.count else { return 0.0 }
+        var kept = 0
+        for i in depths.indices {
+            let d = depths[i]
+            let c = confidences[i]
+            if d.isFinite, d > 0, c.isFinite, c >= minConfidence {
+                kept += 1
+            }
+        }
+        return Double(kept) / Double(depths.count)
+    }
+}
+
 struct DepthPreviewPackage: Sendable, Identifiable {
     var id: String { sceneId }
     let sceneId: String
@@ -37,6 +57,7 @@ struct DepthPreviewPackage: Sendable, Identifiable {
     let reconstructionLatencyMs: Double?
     let memorySnapshot: MemorySnapshot?
     let dffRunMetadata: DffRunMetadata?
+    let dffConfidenceOverlay: DffConfidenceOverlayData?
 
     init(
         sceneId: String,
@@ -49,7 +70,8 @@ struct DepthPreviewPackage: Sendable, Identifiable {
         lidarCoverage: LidarCoverageDiagnostics? = nil,
         reconstructionLatencyMs: Double?,
         memorySnapshot: MemorySnapshot?,
-        dffRunMetadata: DffRunMetadata? = nil
+        dffRunMetadata: DffRunMetadata? = nil,
+        dffConfidenceOverlay: DffConfidenceOverlayData? = nil
     ) {
         self.sceneId = sceneId
         self.rgbImage = rgbImage
@@ -62,6 +84,24 @@ struct DepthPreviewPackage: Sendable, Identifiable {
         self.reconstructionLatencyMs = reconstructionLatencyMs
         self.memorySnapshot = memorySnapshot
         self.dffRunMetadata = dffRunMetadata
+        self.dffConfidenceOverlay = dffConfidenceOverlay
+    }
+
+    func withRunMetadata(_ runMeta: DffRunMetadata) -> DepthPreviewPackage {
+        DepthPreviewPackage(
+            sceneId: sceneId,
+            rgbImage: rgbImage,
+            dffColorImage: dffColorImage,
+            lidarColorImage: lidarColorImage,
+            minMeters: minMeters,
+            maxMeters: maxMeters,
+            metrics: metrics,
+            lidarCoverage: lidarCoverage,
+            reconstructionLatencyMs: reconstructionLatencyMs,
+            memorySnapshot: memorySnapshot,
+            dffRunMetadata: runMeta,
+            dffConfidenceOverlay: dffConfidenceOverlay
+        )
     }
 }
 
@@ -310,6 +350,25 @@ enum DepthMetricsAndPreview {
             resolvedRunMetadata = nil
         }
 
+        let workW = reconstructionResult?.workingWidth ?? resolvedRunMetadata?.workingWidth
+        let workH = reconstructionResult?.workingHeight ?? resolvedRunMetadata?.workingHeight
+        let confURL = dffURL.deletingLastPathComponent().appendingPathComponent("dff_confidence.bin")
+        let dffConfidenceOverlay: DffConfidenceOverlayData?
+        if dffURL.lastPathComponent == "dff_depth.bin",
+           let workW, let workH, workW > 0, workH > 0,
+           FileManager.default.fileExists(atPath: confURL.path),
+           let fullConf = try? DffDepthBinary.read(from: confURL, width: workW, height: workH) {
+            let confPreview = downsampleDepthNearest(fullConf, srcW: workW, srcH: workH, dstW: pw, dstH: ph)
+            dffConfidenceOverlay = DffConfidenceOverlayData(
+                width: pw,
+                height: ph,
+                depths: dffPreview,
+                confidences: confPreview
+            )
+        } else {
+            dffConfidenceOverlay = nil
+        }
+
         return DepthPreviewPackage(
             sceneId: meta.sceneId,
             rgbImage: rgbImage,
@@ -321,7 +380,8 @@ enum DepthMetricsAndPreview {
             lidarCoverage: lidarCoverage,
             reconstructionLatencyMs: reconstructionResult?.latencyMs ?? resolvedRunMetadata?.latencyMs,
             memorySnapshot: reconstructionResult?.memorySnapshot ?? resolvedRunMetadata?.memorySnapshot,
-            dffRunMetadata: resolvedRunMetadata
+            dffRunMetadata: resolvedRunMetadata,
+            dffConfidenceOverlay: dffConfidenceOverlay
         )
     }
 
@@ -373,6 +433,46 @@ enum DepthMetricsAndPreview {
             rgba[offset + 3] = 255
         }
 
+        return makeRGBAImage(rgba: &rgba, width: width, height: height)
+    }
+
+    /// Renders a Turbo-colorized depth overlay where invalid or below-threshold confidence pixels
+    /// stay completely transparent (`alpha = 0`) so the underlying reference RGB stays unobstructed.
+    static func renderConfidenceMaskedTurboOverlay(
+        depth: [Float],
+        confidence: [Float],
+        width: Int,
+        height: Int,
+        vmin: Float,
+        vmax: Float,
+        minConfidence: Float
+    ) -> UIImage {
+        let count = width * height
+        guard width > 0, height > 0, depth.count == count, confidence.count == count else {
+            return UIImage()
+        }
+        var rgba = [UInt8](repeating: 0, count: count * 4)
+        let span = max(vmax - vmin, 1e-4)
+
+        for i in 0..<count {
+            let d = depth[i]
+            let c = confidence[i]
+            guard d.isFinite, d > 0, c.isFinite, c >= minConfidence else {
+                continue
+            }
+            let offset = i * 4
+            let t = min(max((d - vmin) / span, 0), 1)
+            let rgb = turboColor(t)
+            rgba[offset] = rgb.0
+            rgba[offset + 1] = rgb.1
+            rgba[offset + 2] = rgb.2
+            rgba[offset + 3] = 255
+        }
+
+        return makeRGBAImage(rgba: &rgba, width: width, height: height)
+    }
+
+    private static func makeRGBAImage(rgba: inout [UInt8], width: Int, height: Int) -> UIImage {
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         let cgImage: CGImage? = rgba.withUnsafeMutableBytes { raw in

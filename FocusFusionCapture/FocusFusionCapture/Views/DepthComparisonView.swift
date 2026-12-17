@@ -13,6 +13,8 @@ struct DepthComparisonView: View {
     @State private var presentation: PreviewPresentation = .overlay
     @State private var dffOpacity = 0.0
     @State private var lidarOpacity = 0.0
+    @State private var minDffConfidence = 0.30
+    @State private var cachedConfidenceOverlayImage: UIImage?
     let bundleURL: URL?
     let isBusy: Bool
     let onRerunDff: (() async throws -> DepthPreviewPackage)?
@@ -132,6 +134,9 @@ struct DepthComparisonView: View {
                             value: $dffOpacity,
                             accessibilityId: "dff-opacity"
                         )
+                        if let overlay = package.dffConfidenceOverlay {
+                            confidenceControl(overlay: overlay)
+                        }
                         opacityControl(
                             title: "LiDAR opacity",
                             value: $lidarOpacity,
@@ -180,6 +185,21 @@ struct DepthComparisonView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onAppear {
+                refreshConfidenceOverlayImage()
+            }
+            .onChange(of: minDffConfidence) { _, _ in
+                refreshConfidenceOverlayImage()
+            }
+            .onChange(of: package.dffConfidenceOverlay) { _, _ in
+                refreshConfidenceOverlayImage()
+            }
+            .onChange(of: package.minMeters) { _, _ in
+                refreshConfidenceOverlayImage()
+            }
+            .onChange(of: package.maxMeters) { _, _ in
+                refreshConfidenceOverlayImage()
+            }
             .onDisappear {
                 if pendingOpenVQA {
                     pendingOpenVQA = false
@@ -214,7 +234,7 @@ struct DepthComparisonView: View {
 
             ZStack {
                 alignedImage(reference)
-                alignedImage(package.dffColorImage)
+                alignedImage(activeDffOverlayImage)
                     .opacity(dffOpacity)
                 alignedImage(package.lidarColorImage)
                     .opacity(lidarOpacity)
@@ -257,6 +277,58 @@ struct DepthComparisonView: View {
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(accessibilityId)
                 .accessibilityValue("\(Int((value.wrappedValue * 100).rounded())) percent")
+        }
+    }
+
+    private var activeDffOverlayImage: UIImage {
+        if let cachedConfidenceOverlayImage {
+            return cachedConfidenceOverlayImage
+        }
+        if let overlay = package.dffConfidenceOverlay {
+            return DepthMetricsAndPreview.renderConfidenceMaskedTurboOverlay(
+                depth: overlay.depths,
+                confidence: overlay.confidences,
+                width: overlay.width,
+                height: overlay.height,
+                vmin: package.minMeters,
+                vmax: package.maxMeters,
+                minConfidence: Float(minDffConfidence)
+            )
+        }
+        return package.dffColorImage
+    }
+
+    private func refreshConfidenceOverlayImage() {
+        guard let overlay = package.dffConfidenceOverlay else {
+            cachedConfidenceOverlayImage = nil
+            return
+        }
+        cachedConfidenceOverlayImage = DepthMetricsAndPreview.renderConfidenceMaskedTurboOverlay(
+            depth: overlay.depths,
+            confidence: overlay.confidences,
+            width: overlay.width,
+            height: overlay.height,
+            vmin: package.minMeters,
+            vmax: package.maxMeters,
+            minConfidence: Float(minDffConfidence)
+        )
+    }
+
+    private func confidenceControl(overlay: DffConfidenceOverlayData) -> some View {
+        let keptPct = Int((overlay.keptFraction(minConfidence: Float(minDffConfidence)) * 100.0).rounded())
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Min DfF confidence")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text(String(format: "%.2f · %d%% px", minDffConfidence, keptPct))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $minDffConfidence, in: 0...0.8, step: 0.05)
+                .accessibilityLabel("Min DfF confidence")
+                .accessibilityIdentifier("dff-min-confidence")
+                .accessibilityValue(String(format: "%.2f, %d percent pixels", minDffConfidence, keptPct))
         }
     }
 

@@ -1,0 +1,25 @@
+# Tasks
+
+## 1. Python LiDAR + DfF Fusion Core (`focusfusion_dff`)
+
+- [ ] 1.1 Create `python/focusfusion_dff/fusion.py` implementing per-scene inverse-depth alignment (`a * (1/Z_dff) + b` with median-shift fallback), optional `dff_confidence.bin` loading via `dff_run_metadata.json` (`working_width`, `working_height`), normalized RGB-guided residual interpolation using `guided_filter_gray`, confidence-weighted anchor pull, zero-LiDAR `dff_only` fallback, and atomic writes for `fused_depth.bin` + `fused_run_metadata.json` (plus a `fuse` subcommand in `python/focusfusion_dff/cli.py`). Verify with unit tests in `python/tests/test_fusion.py` covering near-field hole filling, global scale alignment, missing `dff_confidence.bin`, and 0% LiDAR fallback.
+
+## 2. On-Device Swift/Accelerate Fusion & Preview (`FocusFusionCapture`)
+
+- [ ] 2.1 Add `FocusFusionCapture/FocusFusionCapture/DfF/LidarDffFusion.swift` (registered in `FocusFusionCapture/FocusFusionCapture.xcodeproj/project.pbxproj`) mirroring the Python inverse-depth alignment and Accelerate (`vImageBoxConvolve_PlanarF`) RGB-guided residual interpolation, writing `fused_depth.bin` (`H_rgb x W_rgb` `Float32`) and `fused_run_metadata.json` atomically without mutating raw capture inputs or `metadata.json`. Verify with Swift unit tests in `FocusFusionCapture/FocusFusionCaptureTests/DffPipelineTests.swift` checking `fused_depth.bin` dimensions, hole filling where LiDAR is `NaN`/`conf == 0`, legacy bundle support without `dff_confidence.bin`, and `dff_only` fallback when LiDAR is empty.
+- [ ] 2.2 Wire fusion execution into `CameraSessionCoordinator` (post-DfF capture/rerun when LiDAR is available) and extend `DepthMetricsAndPreview.swift` + `DepthComparisonView.swift` to optionally load `fused_depth.bin`, trigger on-demand fusion for legacy bundles, and preview/compare `Fused` alongside `DfF` and `LiDAR`. Verify by building and running `xcodebuild test` for `FocusFusionCaptureTests` (including preview package tests with and without `fused_depth.bin`).
+
+## 3. Fused Depth Source in On-Device VLM & Python VQA/Eval
+
+- [ ] 3.1 Extend `DepthSource` (`.fused`), `SceneBundleV1Input` (`fusedDepth`, `fusedDepthM` resampling), `DepthPromptFormatter` (`visual_colormap` and `metric_prompt` for `.fused`), `EvaluationConditionPair.allSeven`, `VQAWorkflowCoordinator`, and `VQAEvaluationView` (to run/preview `fused` conditions and resample fresh `fused_depth.bin` on disk). Verify with tests in `FocusFusionCapture/FocusFusionCaptureTests/OnDeviceVLMTests.swift` covering `.fused` formatting, `allFive` preservation, and `fused_depth.bin` missing-file error handling.
+- [ ] 3.2 Extend `python/focusfusion_eval/adapters.py` (`FusedDepthAdapter` + `fused` choice in `cli.py`) and `python/focusfusion_vqa/` (`schemas.py` `DepthSource.FUSED`, `AblationCell.FUSED_*`, `ALL_NINE_ABLATION_CELLS`, `scene_io.py`, `ablation_builder.py`, `ondevice_ingestion.py`, `cli.py`). Verify with tests in `python/tests/test_eval_adapters_and_exporter.py` and `python/tests/test_vqa_ablations_and_runners.py` confirming `fused` adapter output, 9-cell ablation building, and on-device `fused` JSON ingestion.
+
+## 4. Retroactive Manual Measurement Entry & Evaluation Scorecard
+
+- [ ] 4.1 Extend `SoMMarker` (`SceneBundleV1Input.swift`) with additive optional `fused_depth_m`, `manual_depth_m`, `manual_raw_value`, `manual_input_unit`, `manual_is_slant_distance`, `manual_method`, and `manual_notes` (`schema_version` `"1.0"`), plus a slant-to-planar-Z conversion helper using `intrinsics.rgb`, and add interactive retroactive manual measurement editing per marker in `SoMAnnotationView.swift`. Verify with Swift unit tests in `OnDeviceVLMTests.swift` covering legacy `som_markers.json` decoding, round-trip persistence, and off-axis slant-to-Z math.
+- [ ] 4.2 Add `FocusFusionCapture/FocusFusionCapture/Views/ManualEvaluationView.swift` (registered in `project.pbxproj`, reachable from `SoMAnnotationView` and `VQAEvaluationView`) computing per-marker and aggregate error scorecards (`MAE`, `RMSE`, `AbsRel`, `±10%`, `±0.2m`) for `DfF`, `LiDAR`, `Fused`, and logged `ondevice_vlm_runs.json` answers against `manual_depth_m` (handling `lidar_depth_m == null` cleanly). Verify with unit tests for the scorecard metric/VLM-parsing helper and `xcodebuild test`.
+- [ ] 4.3 Extend `python/focusfusion_vqa/` (`schemas.py`, `ground_truth.py`, `suite_generator.py`, `cli.py`) with `--gt-source {lidar,manual,manual_preferred}` and extend `python/focusfusion_eval/` with a marker-point evaluation command/helper comparing `lidar`, `classical_dff`, `fused`, and `mono_fm` against `manual_depth_m` in `som_markers.json`. Verify with `python -m pytest` tests in `python/tests/test_vqa_schemas_and_gt.py` and `python/tests/test_eval_metrics_and_runner.py` confirming LiDAR-null markers are rescued when `manual_depth_m` is present.
+
+## 5. End-to-End Verification
+
+- [ ] 5.1 Run the full Python test suite (`python -m pytest` in `python/`), run `openspec validate lidar-dff-fusion-and-manual-eval`, and run `xcodebuild test` for `FocusFusionCaptureTests` to verify zero regressions across all existing and new capabilities.

@@ -1048,6 +1048,17 @@ final class MetalDffPipeline {
         )
         let rawOutData = Data(bytesNoCopy: outBuf.contents(), count: outBytes, deallocator: .none)
         try rawOutData.write(to: destinationURL, options: .atomic)
+        if destinationURL.lastPathComponent == "dff_depth.bin" {
+            let confURL = destinationURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("dff_confidence.bin")
+            try DffDepthBinary.write(
+                depthMeters: confPixels,
+                width: workingWidth,
+                height: workingHeight,
+                to: confURL
+            )
+        }
         return medianConf
     }
 

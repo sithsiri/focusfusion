@@ -1,0 +1,16 @@
+# Tasks
+
+## 1. Persist Working-Resolution DfF Confidence Map
+
+- [x] 1.1 Update `MetalDffPipeline.encodeAndRunDownstreamStages` (`FocusFusionCapture/FocusFusionCapture/DfF/MetalDffPipeline.swift`) to atomically write `confPixels` (`workingWidth x workingHeight`, row-major little-endian `Float32`) to `dff_confidence.bin` alongside `dff_depth.bin` whenever `destinationURL.lastPathComponent == "dff_depth.bin"`, leaving all method signatures and raw capture inputs unchanged. Verify by running the existing DfF pipeline tests and checking `dff_confidence.bin` byte size (`workingWidth * workingHeight * 4`) and `[0, 1]` value bounds.
+- [x] 1.2 Add a test in `FocusFusionCapture/FocusFusionCaptureTests/DffPipelineTests.swift` verifying that `MetalDffPipeline.processSceneBundle` (and rerun) writes `dff_confidence.bin` at `workingWidth x workingHeight` matching `dff_run_metadata.json`, does not write `dff_confidence.bin` for temporary non-`dff_depth.bin` preview destinations, and leaves all raw capture inputs byte-for-byte unchanged.
+
+## 2. Optional Confidence Loading & Transparent Overlay Rendering
+
+- [x] 2.1 Add `DffConfidenceOverlayData` (`width`, `height`, `depths`, `confidences`) and a defaulted `dffConfidenceOverlay: DffConfidenceOverlayData? = nil` field on `DepthPreviewPackage` (`FocusFusionCapture/FocusFusionCapture/DfF/DepthMetricsAndPreview.swift`), plus `DepthMetricsAndPreview.renderConfidenceMaskedTurboOverlay(...)` rendering pixels below `minConfidence` (or invalid depth) with transparent RGBA `(0, 0, 0, 0)`. Update `buildPreviewPackage` to optionally load `dff_confidence.bin` at `(workingWidth, workingHeight)` when present and byte-size-valid (falling back silently to `nil` when absent), and forward `dffConfidenceOverlay` in `CameraSessionCoordinator.runSingleSceneDfFAndBuildPreview` (`FocusFusionCapture/FocusFusionCapture/Capture/CameraSessionCoordinator.swift`). Verify existing tests compile and pass with no call-site edits.
+- [x] 2.2 Add unit tests in `FocusFusionCapture/FocusFusionCaptureTests/DffPipelineTests.swift` covering: (a) `renderConfidenceMaskedTurboOverlay` producing `alpha == 0` for below-threshold pixels and `alpha == 255` for above-threshold pixels, and (b) `DepthMetricsAndPreview.buildPreviewPackage` populating `dffConfidenceOverlay` when `dff_confidence.bin` is present while succeeding cleanly with `dffConfidenceOverlay == nil` when `dff_confidence.bin` is absent.
+
+## 3. Clean Confidence-Masked Overlay in `DepthComparisonView`
+
+- [x] 3.1 Update `DepthComparisonView.swift` (`FocusFusionCapture/FocusFusionCapture/Views/DepthComparisonView.swift`) so that in **Overlay** mode, when `package.dffConfidenceOverlay` is non-nil, the DfF layer renders with `renderConfidenceMaskedTurboOverlay` using a `Min DfF confidence` slider (`0.00...0.80`, step `0.05`, default `0.30`) that displays the active threshold and kept pixel percentage; when `dffConfidenceOverlay` is `nil`, render `package.dffColorImage` with no extra slider, keeping **Side by Side** mode and all existing layout/accessibility identifiers intact.
+- [x] 3.2 Build and run the `FocusFusionCaptureTests` suite (`xcodebuild test`) to verify all existing and newly added unit/integration tests pass with zero regressions.

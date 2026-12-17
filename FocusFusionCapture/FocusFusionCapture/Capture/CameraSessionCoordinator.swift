@@ -754,19 +754,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
             metrics: previewBase.metrics
         )
         try DffRunMetadataStore.save(runMeta, to: bundleURL)
-        return DepthPreviewPackage(
-            sceneId: previewBase.sceneId,
-            rgbImage: previewBase.rgbImage,
-            dffColorImage: previewBase.dffColorImage,
-            lidarColorImage: previewBase.lidarColorImage,
-            minMeters: previewBase.minMeters,
-            maxMeters: previewBase.maxMeters,
-            metrics: previewBase.metrics,
-            lidarCoverage: previewBase.lidarCoverage,
-            reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
-            memorySnapshot: previewBase.memorySnapshot,
-            dffRunMetadata: runMeta
-        )
+        return previewBase.withRunMetadata(runMeta)
     }
 
     private nonisolated static func runSingleSceneDfFMetricsOnly(
@@ -1105,19 +1093,7 @@ final class CameraSessionCoordinator: NSObject, ObservableObject {
                         metrics: previewBase.metrics
                     )
                     try? DffRunMetadataStore.save(runMeta, to: saved.url)
-                    let previewPkg = DepthPreviewPackage(
-                        sceneId: previewBase.sceneId,
-                        rgbImage: previewBase.rgbImage,
-                        dffColorImage: previewBase.dffColorImage,
-                        lidarColorImage: previewBase.lidarColorImage,
-                        minMeters: previewBase.minMeters,
-                        maxMeters: previewBase.maxMeters,
-                        metrics: previewBase.metrics,
-                        lidarCoverage: previewBase.lidarCoverage,
-                        reconstructionLatencyMs: previewBase.reconstructionLatencyMs,
-                        memorySnapshot: previewBase.memorySnapshot,
-                        dffRunMetadata: runMeta
-                    )
+                    let previewPkg = previewBase.withRunMetadata(runMeta)
 
                     lastDepthPreview = previewPkg
                     if let m = previewPkg.metrics {
