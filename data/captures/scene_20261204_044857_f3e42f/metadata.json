@@ -1,0 +1,277 @@
+{
+  "capture_mode" : "single_session",
+  "created_at_iso8601" : "2026-12-04T04:48:57.130Z",
+  "device" : {
+    "machine_id" : "iPhone14,2",
+    "model" : "iPhone 13 Pro",
+    "os_version" : "Version 27.2.1 (Build 24B156)",
+    "ram_bytes" : 5941428224
+  },
+  "focal_sweep" : {
+    "diopter_range" : [
+      4,
+      0.2
+    ],
+    "frame_count" : 12,
+    "frames" : [
+      {
+        "actual_lens_position" : 0.11372548,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_00.png",
+        "frame_index" : 0,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.11111111,
+        "target_diopter" : 4,
+        "timestamp_ns" : 14363343834125,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.18823528,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_01.png",
+        "frame_index" : 1,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.18787879,
+        "target_diopter" : 3.6545454545454543,
+        "timestamp_ns" : 14363755561500,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.26666665,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_02.png",
+        "frame_index" : 2,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.26464647,
+        "target_diopter" : 3.309090909090909,
+        "timestamp_ns" : 14364167288916,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.34509802,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_03.png",
+        "frame_index" : 3,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.34141415,
+        "target_diopter" : 2.963636363636364,
+        "timestamp_ns" : 14364579016291,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.41960782,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_04.png",
+        "frame_index" : 4,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.4181818,
+        "target_diopter" : 2.618181818181818,
+        "timestamp_ns" : 14364990743625,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.4980392,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_05.png",
+        "frame_index" : 5,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.4949495,
+        "target_diopter" : 2.272727272727273,
+        "timestamp_ns" : 14365402470958,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.572549,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_06.png",
+        "frame_index" : 6,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.57171714,
+        "target_diopter" : 1.9272727272727277,
+        "timestamp_ns" : 14365814198250,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.65098035,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_07.png",
+        "frame_index" : 7,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.6484848,
+        "target_diopter" : 1.581818181818182,
+        "timestamp_ns" : 14366225925416,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.7254902,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_08.png",
+        "frame_index" : 8,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.7252525,
+        "target_diopter" : 1.2363636363636363,
+        "timestamp_ns" : 14366637652625,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.8039216,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_09.png",
+        "frame_index" : 9,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.8020202,
+        "target_diopter" : 0.8909090909090907,
+        "timestamp_ns" : 14367049379875,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.88235295,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_10.png",
+        "frame_index" : 10,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.8787879,
+        "target_diopter" : 0.5454545454545459,
+        "timestamp_ns" : 14367461107000,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      },
+      {
+        "actual_lens_position" : 0.95686275,
+        "exposure_duration_seconds" : 0.058496,
+        "file" : "rgb_frames\/frame_11.png",
+        "frame_index" : 11,
+        "iso" : 249.5812530517578,
+        "lens_position" : 0.95555556,
+        "target_diopter" : 0.20000000000000018,
+        "timestamp_ns" : 14367872834083,
+        "white_balance_gains" : {
+          "blue_gain" : 3.0456543,
+          "green_gain" : 1,
+          "red_gain" : 1.4145508
+        }
+      }
+    ]
+  },
+  "handoff_duration_ms" : null,
+  "intrinsics" : {
+    "lidar" : {
+      "height" : 240,
+      "matrix_3x3_row_major" : [
+        3053.894,
+        0,
+        2003.7299,
+        0,
+        3053.894,
+        1535.732,
+        0,
+        0,
+        1
+      ],
+      "reference_dimensions" : [
+        4032,
+        3024
+      ],
+      "width" : 320
+    },
+    "rgb" : {
+      "height" : 1170,
+      "matrix_3x3_row_major" : [
+        1243.9622,
+        0,
+        774.93695,
+        0,
+        1243.9622,
+        593.92804,
+        0,
+        0,
+        1
+      ],
+      "reference_dimensions" : [
+        1560,
+        1170
+      ],
+      "width" : 1560
+    }
+  },
+  "lidar" : {
+    "confidence_dtype" : "uint8",
+    "confidence_file" : "lidar_confidence.bin",
+    "confidence_source" : "depth_data_quality_mapped",
+    "confidence_values" : [
+      0,
+      1,
+      2
+    ],
+    "depth_accuracy" : "absolute",
+    "depth_dtype" : "float32_le",
+    "depth_file" : "lidar_depth.bin",
+    "depth_quality" : "high",
+    "depth_unit" : "meters",
+    "height" : 240,
+    "is_filtered" : false,
+    "reference_rgb_file" : "rgb_reference.png",
+    "timestamp_ns" : 14368284561166,
+    "width" : 320
+  },
+  "locked_exposure" : {
+    "duration_seconds" : 0.058496,
+    "iso" : 249.5812530517578
+  },
+  "locked_white_balance" : {
+    "blue_gain" : 3.0456543,
+    "green_gain" : 1,
+    "red_gain" : 1.4145508
+  },
+  "probe" : {
+    "concurrent_depth_active" : true,
+    "lidar_device_supports_locked_focus" : true,
+    "lidar_lens_position_moved" : true,
+    "notes" : "isFocusModeSupported(.locked)=true; isLockingFocusWithCustomLensPositionSupported=true; baselineDepthCallbacks=7; observed=[0.102,0.502,0.902]; depthCallbacksObserved=20; selectedMode=single_session"
+  },
+  "scene_id" : "scene_20261204_044857_f3e42f",
+  "schema_version" : "1.0"
+}

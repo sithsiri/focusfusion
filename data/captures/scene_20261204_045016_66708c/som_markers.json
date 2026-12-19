@@ -1,0 +1,50 @@
+{
+  "default_patch_radius" : 16,
+  "markers" : [
+    {
+      "dff_depth_m" : 0.7545180916786194,
+      "id" : 1,
+      "lidar_depth_m" : 0.7436427474021912,
+      "normalized_xy" : [
+        0.5111731843575419,
+        0.6517690875232774
+      ],
+      "patch_radius" : 16
+    },
+    {
+      "dff_depth_m" : 0.7505852580070496,
+      "id" : 2,
+      "lidar_depth_m" : null,
+      "normalized_xy" : [
+        0.4515828677839851,
+        0.9546865301055244
+      ],
+      "patch_radius" : 16
+    },
+    {
+      "dff_depth_m" : 0.25,
+      "id" : 3,
+      "lidar_depth_m" : 0.7351033687591553,
+      "normalized_xy" : [
+        0.940409683426443,
+        0.7001862197392924
+      ],
+      "patch_radius" : 16
+    },
+    {
+      "dff_depth_m" : 0.821671187877655,
+      "id" : 4,
+      "lidar_depth_m" : 0.7485376596450806,
+      "normalized_xy" : [
+        0.04655493482309124,
+        0.3128491620111732
+      ],
+      "patch_radius" : 16
+    }
+  ],
+  "reference_height" : 1170,
+  "reference_width" : 1560,
+  "scene_id" : "scene_20261204_045016_66708c",
+  "schema_version" : "1.0",
+  "updated_at_iso8601" : "2026-12-07T03:13:10.316Z"
+}

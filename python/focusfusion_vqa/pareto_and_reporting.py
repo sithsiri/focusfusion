@@ -257,8 +257,18 @@ def _plot_pareto_scatter(
         "simulator": ("#6b7280", "D", "Simulator"),
     }
 
-    fig, ax = plt.subplots(figsize=(9.5, 5.6), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(9.6, 5.8), constrained_layout=True)
     seen_labels: set[str] = set()
+
+    # Keep annotations legible and inside axis bounds even when many points share one model.
+    def _short_label(model_id: str) -> str:
+        tail = str(model_id).split("/")[-1]
+        return tail.replace("-Video-Instruct-mlx-4bit", "")
+
+    xvals = [xv for _, xv, _ in pts]
+    xmin, xmax = min(xvals), max(xvals)
+    xspan = max(xmax - xmin, 1.0)
+    ax.set_xlim(xmin - 0.08 * xspan, xmax + 0.16 * xspan)
 
     for r, xv, yv in pts:
         prov = str(r["provenance"])
@@ -272,21 +282,30 @@ def _plot_pareto_scatter(
             yv,
             c=color,
             marker=marker,
-            s=110 if is_opt else 55,
+            s=115 if is_opt else 60,
             edgecolors="black" if is_opt else "none",
             linewidths=1.5 if is_opt else 0.0,
             alpha=0.92,
             label=lbl,
             zorder=4 if is_opt else 3,
         )
-        short_model = str(r["model_id"]).split("/")[-1]
+        short_model = _short_label(str(r["model_id"]))
+        cell_name = str(r["ablation_cell"])
+        near_right = xv > (xmin + 0.62 * xspan)
+        ha = "right" if near_right else "left"
+        dx = -7 if near_right else 7
+        dy = 12 if cell_name == "lidar_visual_colormap" else (-18 if cell_name == "dff_visual_colormap" else 7)
         ax.annotate(
-            f"{short_model}\n({r['ablation_cell']})",
+            f"{short_model}\n({cell_name})",
             (xv, yv),
             textcoords="offset points",
-            xytext=(5, 4),
-            fontsize=7,
-            alpha=0.85,
+            xytext=(dx, dy),
+            ha=ha,
+            fontsize=8.2,
+            alpha=0.92,
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="#E2E8F0", alpha=0.88),
+            arrowprops=dict(arrowstyle="-", color="#94A3B8", lw=0.7, shrinkA=0, shrinkB=4),
+            zorder=5,
         )
 
     # Connect Pareto frontier per provenance
@@ -306,15 +325,15 @@ def _plot_pareto_scatter(
                 zorder=2,
             )
 
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel("Overall Accuracy (failure-inclusive)")
-    ax.set_ylim(-0.05, 1.08)
-    ax.set_title(title)
+    ax.set_xlabel(xlabel, fontsize=10.5, fontweight="bold")
+    ax.set_ylabel("Overall Accuracy (failure-inclusive)", fontsize=10.5, fontweight="bold")
+    ax.set_ylim(-0.02, 0.80 if len(pts) <= 6 and max(y for _, _, y in pts) < 0.7 else 1.08)
+    ax.set_title(title, fontsize=12, fontweight="bold")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="lower right", fontsize=8)
+    ax.legend(loc="lower right", fontsize=8.8)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=150)
+    fig.savefig(output_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     return output_path
 
@@ -460,7 +479,11 @@ def export_vqa_reports(
             x_key="peak_ram_mb_max",
             pareto_flag_key="is_pareto_ram",
             xlabel="Max Peak RAM Footprint (MB, lower is better)",
-            title="Pareto Frontier: VQA Accuracy vs. Peak RAM (On-Device vs. Offline)",
+            title=(
+                "Pareto Frontier: VQA Accuracy vs. Peak RAM (iPhone 13 Pro On-Device)"
+                if {str(r["provenance"]) for r in pareto_rows if r.get("peak_ram_mb_max") is not None} == {"device_measured"}
+                else "Pareto Frontier: VQA Accuracy vs. Peak RAM (On-Device vs. Offline)"
+            ),
             output_path=plots_dir / "pareto_accuracy_vs_peak_ram.png",
         ),
         _plot_pareto_scatter(

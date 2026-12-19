@@ -115,17 +115,32 @@ def write_json_payload(path: str | Path, payload: Any) -> Path:
     return dest
 
 
+def _short_eval_label(method: str, is_oracle: bool) -> str:
+    names = {
+        "classical_dff": "Classical DfF\n(iPhone)",
+        "depth_pro": "Depth Pro\n(Mono-FM)",
+        "depth_anything_v2_small_median_scaled": "DAv2-S\n(Median, oracle)",
+        "depth_anything_v2_small_affine_aligned": "DAv2-S\n(Affine, oracle)",
+        "depth_anything_v2_large_median_scaled": "DAv2-L\n(Median, oracle)",
+        "depth_anything_v2_large_affine_aligned": "DAv2-L\n(Affine, oracle)",
+    }
+    if method in names:
+        return names[method]
+    return f"{method}\n({'oracle' if is_oracle else 'metric'})"
+
+
 def plot_method_comparison_2d(
     aggregate_rows: Sequence[dict[str, Any]],
     output_path: str | Path,
     *,
-    stratum: str = "conf_ge1_all",
+    stratum: str = "conf_eq2_all",
 ) -> Path | None:
-    """Plot AbsRel, RMSE, and delta1 across methods, separating metric vs oracle-aligned."""
+    """Plot AbsRel, RMSE, and delta1 (mean & median) across methods, separating metric vs oracle-aligned."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
 
     rows = [
         r
@@ -137,31 +152,68 @@ def plot_method_comparison_2d(
     if not rows:
         return None
 
-    rows.sort(key=lambda r: (bool(r["is_oracle_aligned"]), float(r["abs_rel_mean"])))
-    labels = [
-        f"{r['method']}\n({'oracle' if r['is_oracle_aligned'] else 'metric'})" for r in rows
-    ]
-    colors = ["#d97706" if r["is_oracle_aligned"] else "#2563eb" for r in rows]
+    rows.sort(key=lambda r: (bool(r["is_oracle_aligned"]), float(r["abs_rel_median"] or r["abs_rel_mean"])))
+    labels = [_short_eval_label(str(r["method"]), bool(r["is_oracle_aligned"])) for r in rows]
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8), constrained_layout=True)
+    fig, axes = plt.subplots(1, 3, figsize=(15.6, 5.8))
     specs = [
-        ("abs_rel_mean", "AbsRel (lower better)"),
-        ("rmse_mean", "RMSE (m, lower better)"),
-        ("delta1_mean", "delta < 1.25 (higher better)"),
+        ("abs_rel_mean", "abs_rel_median", "AbsRel (log scale, lower better)", True),
+        ("rmse_mean", "rmse_median", "RMSE (m, log scale, lower better)", True),
+        ("delta1_mean", "delta1_median", r"$\delta_1$ (< 1.25, higher better)", False),
     ]
     x = np.arange(len(rows))
-    for ax, (key, title) in zip(axes, specs):
-        vals = [float(r[key] or 0.0) for r in rows]
-        ax.bar(x, vals, color=colors, alpha=0.9)
-        ax.set_xticks(x)
-        ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8)
-        ax.set_title(title)
-        ax.grid(axis="y", alpha=0.25)
+    w = 0.36
+    for ax, (k_mean, k_med, title, use_log) in zip(axes, specs):
+        v_mean = [max(float(r.get(k_mean) or 0.0), 1e-4 if use_log else 0.0) for r in rows]
+        v_med = [max(float(r.get(k_med) or 0.0), 1e-4 if use_log else 0.0) for r in rows]
+        colors_mean = ["#93C5FD" if not r["is_oracle_aligned"] else "#FCD34D" for r in rows]
+        colors_med = ["#1D4ED8" if not r["is_oracle_aligned"] else "#D97706" for r in rows]
+        b_mean = ax.bar(x - w / 2, v_mean, width=w, color=colors_mean, edgecolor="#1E293B", linewidth=0.5, alpha=0.95)
+        b_med = ax.bar(x + w / 2, v_med, width=w, color=colors_med, edgecolor="#1E293B", linewidth=0.5, alpha=0.95)
+        if use_log:
+            ax.set_yscale("log")
+            ymax = max(max(v_mean), max(v_med))
+            ax.set_ylim(0.05, ymax * 5.0)
+        else:
+            ax.set_ylim(0.0, 1.08)
 
-    fig.suptitle(f"Depth & 3D Benchmark 2D Depth Comparison ({stratum}) — Blue: Zero-Shot Metric | Orange: LiDAR-Aligned")
+        for bars in (b_mean, b_med):
+            for bar in bars:
+                h = bar.get_height()
+                txt = f"{h:.0f}" if h >= 100 else (f"{h:.1f}" if h >= 10 else f"{h:.2f}")
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    h * 1.18 if use_log else h + 0.015,
+                    txt,
+                    ha="center",
+                    va="bottom",
+                    fontsize=6.6,
+                    rotation=90 if use_log else 0,
+                    color="#0F172A",
+                )
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels, rotation=22, ha="right", fontsize=8.3)
+        ax.set_title(title, fontsize=11.5, fontweight="bold", pad=8)
+        ax.grid(axis="y", which="both" if use_log else "major", alpha=0.25, linestyle="--")
+
+    legend_handles = [
+        Patch(facecolor="#93C5FD", edgecolor="#1E293B", lw=0.5, label="Metric — Mean"),
+        Patch(facecolor="#1D4ED8", edgecolor="#1E293B", lw=0.5, label="Metric — Median"),
+        Patch(facecolor="#FCD34D", edgecolor="#1E293B", lw=0.5, label="Oracle — Mean"),
+        Patch(facecolor="#D97706", edgecolor="#1E293B", lw=0.5, label="Oracle — Median"),
+    ]
+    stratum_lbl = "conf == 2; identical to conf >= 1 (no conf == 1 pixels exist)" if stratum == "conf_eq2_all" else stratum
+    fig.suptitle(
+        f"Depth & 3D Benchmark 2D Metrics across 34 Scenes ({stratum_lbl})",
+        fontsize=13.0,
+        fontweight="bold",
+        y=0.985,
+    )
+    fig.legend(handles=legend_handles, ncol=4, loc="upper center", bbox_to_anchor=(0.5, 0.925), frameon=True, fontsize=9.0)
+    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.865])
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=150)
+    fig.savefig(out, dpi=180, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)
     return out
 
@@ -224,7 +276,7 @@ def plot_method_comparison_3d(
     aggregate_rows: Sequence[dict[str, Any]],
     output_path: str | Path,
     *,
-    stratum: str = "conf_ge1_all",
+    stratum: str = "conf_eq2_all",
 ) -> Path | None:
     """Plot 3D Chamfer Distance (L1 m) and F-score @ 0.02m / 0.05m across methods."""
     import matplotlib
@@ -243,35 +295,43 @@ def plot_method_comparison_3d(
         return None
 
     rows.sort(key=lambda r: (bool(r["is_oracle_aligned"]), float(r["chamfer_l1_m_mean"])))
-    labels = [str(r["method"]) for r in rows]
+    labels = [_short_eval_label(str(r["method"]), bool(r["is_oracle_aligned"])) for r in rows]
     x = np.arange(len(rows))
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.6), constrained_layout=True)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 4.9), constrained_layout=True)
     chamfer = [float(r["chamfer_l1_m_mean"] or 0.0) for r in rows]
     f02 = [float(r.get("fscore_0.020m_mean") or 0.0) for r in rows]
     f05 = [float(r.get("fscore_0.050m_mean") or 0.0) for r in rows]
 
-    ax1.bar(x, chamfer, color="#6366f1")
+    b_ch = ax1.bar(x, chamfer, color=["#2563EB" if not r["is_oracle_aligned"] else "#6366F1" for r in rows])
+    for bar in b_ch:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.015, f"{h:.2f}", ha="center", va="bottom", fontsize=7.6)
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels, rotation=25, ha="right", fontsize=8)
-    ax1.set_ylabel("Chamfer L1 (m)")
-    ax1.set_title("Symmetric Chamfer Distance (lower better)")
-    ax1.grid(axis="y", alpha=0.25)
+    ax1.set_xticklabels(labels, rotation=22, ha="right", fontsize=8.4)
+    ax1.set_ylabel("Chamfer L1 (m)", fontsize=10, fontweight="bold")
+    ax1.set_ylim(0.0, max(chamfer) * 1.18)
+    ax1.set_title("Symmetric Chamfer Distance (lower better)", fontsize=11.5, fontweight="bold")
+    ax1.grid(axis="y", alpha=0.25, linestyle="--")
 
-    w = 0.35
-    ax2.bar(x - w / 2, f02, width=w, label="tau=0.02m", color="#10b981")
-    ax2.bar(x + w / 2, f05, width=w, label="tau=0.05m", color="#059669")
+    w = 0.36
+    b02 = ax2.bar(x - w / 2, f02, width=w, label=r"$\tau = 0.02$ m", color="#10b981")
+    b05 = ax2.bar(x + w / 2, f05, width=w, label=r"$\tau = 0.05$ m", color="#059669")
+    for bars in (b02, b05):
+        for bar in bars:
+            h = bar.get_height()
+            ax2.text(bar.get_x() + bar.get_width() / 2, h + 0.015, f"{h:.2f}", ha="center", va="bottom", fontsize=7.0)
     ax2.set_xticks(x)
-    ax2.set_xticklabels(labels, rotation=25, ha="right", fontsize=8)
-    ax2.set_ylabel("F-score")
-    ax2.set_ylim(0.0, 1.05)
-    ax2.set_title("3D F-score vs LiDAR (higher better)")
-    ax2.legend()
-    ax2.grid(axis="y", alpha=0.25)
+    ax2.set_xticklabels(labels, rotation=22, ha="right", fontsize=8.4)
+    ax2.set_ylabel("F-score", fontsize=10, fontweight="bold")
+    ax2.set_ylim(0.0, 0.45)
+    ax2.set_title("3D F-score vs. LiDAR (higher better)", fontsize=11.5, fontweight="bold")
+    ax2.legend(fontsize=8.8)
+    ax2.grid(axis="y", alpha=0.25, linestyle="--")
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out, dpi=150)
+    fig.savefig(out, dpi=180, bbox_inches="tight")
     plt.close(fig)
     return out
 

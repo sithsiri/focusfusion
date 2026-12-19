@@ -1,0 +1,603 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  citecolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+% Search paths for existing project graphics
+\graphicspath{{../assets/}{../outputs/}{./}}
+\emergencystretch=1.5em
+
+\title{\textbf{FocusFusion: On-Device Computational Depth-from-Focus and Depth-Grounded Spatial Reasoning on Mobile Hardware}}
+
+\author{
+  Sithindu Sirisooriya \\
+  \small ML In Mobile Computing (Fall 2026) \\
+  \small \texttt{sms200013@utdallas.edu}
+}
+
+\date{December 18, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+  Current multimodal LLM architectures have to rely primarily on standard RGB-only cameras, leading to inconsistent spatial reasoning performance. The simplest fix for this is adding LiDAR sensing, but this is generally restricted to more expensive hardware and not available in all situations or environments. Worse, LiDAR is also imperfect, with lower resolutions and narrower effective ranges than normal cameras in similar price ranges. Monocular depth models can also augment LLM sensing, but they still suffer from scale ambiguity or high latency for mobile and edge devices.
+
+  A largely overlooked and somewhat non-traditional approach for LLMs in mobile computing is using Depth from Focus (DfF). To address this gap, I built \textbf{FocusFusion}, an end-to-end iOS computational-photography and spatial-VQA system combining (1) synchronized single-session AVFoundation focal sweeps + LiDAR capture and (2) a Metal/Accelerate Classical DfF pipeline with reciprocal-distance ($1/d$) calibration. To evaluate this system, I run an on-device 4-bit MLX VLM (\texttt{SmolVLM2-500M}) benchmarked against 11 cloud VLMs (spanning frontier, mid-tier, and flash tiers) across a 7-cell depth representation ablation (using calibrated DfF, metric \texttt{Depth Pro} as Mono-FM, and LiDAR).
+
+  I find that classical DfF runs in $2.13$\,s median on iPhone~13~Pro ($151.8$\,ms Metal GPU compute, $183.5$\,MB median peak RAM) vs.\ $19.68$\,s mean per frame for zero-shot \texttt{Depth Pro} on Apple Silicon MPS.
+
+  Then, evaluating models across 34 captured scenes ($N=70$ LiDAR-screened spatial VQA queries per cell spanning 25 scenes), injecting metric depth cues lifts on-device \texttt{SmolVLM2-500M} from $20.0\%$ (RGB-only) to $35.7\%$ (DfF metric prompt) and $55.7\%$ (LiDAR metric prompt), while cloud VLMs reach $92.9\%\text{--}100.0\%$ with LiDAR metric prompts vs.\ $18.6\%\text{--}60.0\%$ RGB-only.
+
+  Finally, I find that upstream depth fidelity strongly governs downstream VQA accuracy ($r = -0.445$ for DfF metric prompt RMSE vs.\ VQA accuracy; $r = -0.641$ for Mono-FM metric prompt).
+\end{abstract}
+
+% ============================================================================
+\section{Background and Motivation}
+\label{sec:background}
+% ============================================================================
+
+This section explains why I chose this route for the project, with input and support from Professor Yi Ding. In my original proposal, I framed the project as an iOS app that uses camera focus to do cool things, and just evaluate whether DfF works, but that scope is pretty limited by itself and leaves a lot on the table, especially interesting questions about whether multimodal language models can actually make use of this additional input modality. Over the past bit, with the professor's help, I expanded the scope to make the project less of a novelty toy for DfF and more about evaluating the quirks of modern foundation LLMs.
+
+\subsection{Gap in Mobile Spatial Reasoning}
+On-device multimodal assistants are widespread now, especially with the advent of built-in assistants like Siri AI and Gemini, as well as apps like Claude and ChatGPT. There are lots of potential applications for multimodal large language models taking visual data from a phone: when the model understands how things are laid out in front of you, it can reason about those things. Maybe it could take notes for you, or help you fix or make something, alongside broader uses in accessibility, robotics/AR, indoor navigation, and measurement.
+
+Unfortunately, these models still struggle with spatial reasoning. This is not necessarily due to a design flaw of the models themselves, but rather because they do not have enough depth information to actually know how near or far things may be. Performance on questions like ``what color is $[1]$?'' or even ``why is $[2]$ holding $[3]$?'' is quite good with modern models, but to consistently answer questions like ``how far is $[1]$?'' or ``how much closer is $[1]$ than $[2]$?'', models still need \emph{metric} 3D understanding rather than purely 2D semantic recognition.
+
+Most mobile phones and similar devices are equipped with simple cameras that generate RGB data at high resolution. This lets the model know what colors are in front of it and distinguish objects. However, monocular RGB images never capture absolute metric scale; even cloud VLMs achieve only $18.6\%\text{--}60.0\%$ accuracy on my spatial reasoning benchmark without depth (frontier models start at $45.7\%$), and on-device 500M-class VLMs drop to $20.0\%$ overall ($4.0\%$ on metric distance, $0.0\%$ on depth gaps). Therefore, in this project, I aim to evaluate these models to see what additional metric data can improve spatial reasoning performance.
+
+\subsection{What Is Depth from Focus, and Why Not Just LiDAR?}
+Depth from Focus (DfF) takes advantage of how cameras already work. At a given focal setting, only the objects at a particular distance are perfectly sharp; all the other objects are going to be a little bit blurry. So if you know which distances correlate to which focal settings, you can start guessing like ``wow, this object is sharpest at this setting, so maybe it's this far.'' Basically, DfF formalizes that idea: you sweep through focal settings, measure sharpness per pixel, and take the peak as depth. This can augment regular camera data without adding any special hardware.
+
+Of course, the obvious question is: LiDAR can do the same thing, right? Why don't we just use that? When conditions are ideal, LiDAR is great. In flat, texture-free indoor scenes (like the whiteboard wall in Figure~\ref{fig:app-screenshots}(a)), LiDAR picks up the distances cleanly, whereas classical DfF struggles: when you have flat, contiguous areas, there isn't any texture, so the camera can't tell which focal setting makes it show best.
+
+Still, the biggest issue with LiDAR is that most devices \emph{don't} have it; LiDAR is more expensive than regular cameras. More interestingly, even when a phone does have LiDAR, it isn't perfect:
+\begin{itemize}
+  \item \emph{Dedicated LiDAR (iPhone Pro):} Accurate metric reference in ideal scenes, but low resolution ($320\times 240$ vs.\ $1560\times 1170$ RGB in my capture pipeline, or $1170\times 1560$ in portrait), blind below $\sim 0.70$\,m (and rated around $\sim 5.0$\,m, though sparse high-confidence returns in my captures reached up to $8.30$\,m, with only $1.73\%$ of \texttt{conf==2} pixels exceeding $5.0$\,m), drops out on specular/dark/transparent surfaces, and unavailable on non-Pro devices.
+  \item \emph{Monocular Depth Foundation Models:} Relative models (e.g., Depth Anything V2~\cite{yang2024depthanythingv2}) are scale-ambiguous so relative comparisons can be made without concrete distance estimations; metric models (e.g., Depth Pro~\cite{bochkovskii2025depthpro}) require heavy compute ($19.68$\,s/frame mean in my Mac Apple Silicon MPS runs, and presumably much more on mobile/edge compute devices).
+  \item \emph{Depth-from-Focus (DfF):} Nearly every modern smartphone primary rear camera already has a voice-coil motor (VCM) lens actuator supporting programmatic \texttt{lensPosition} sweeps; focus cues encode absolute physical distance without active emitters, provided lens kinematics are calibrated and handheld motion/focus breathing are compensated.
+\end{itemize}
+
+Two example captures from my iPhone~13~Pro illustrate these failure modes concretely. In one close-range scene (\texttt{scene\_20261206\_200949\_3bcac2}; Figure~\ref{fig:app-screenshots}(b)), it's just my laptop and some cables on a table, with a brick wall about 1 foot away. The LiDAR just shows up black (only $2.3\%$ of its $76{,}800$ grid pixels have valid confidence, corresponding to $39{,}675$ projected RGB pixels). I initially thought it was a bug with my code, but no; it simply can't see anything at that distance, and the little blips you do see are just reflections off the glossy laptop screen. Meanwhile, that scene has lots of texture in the brick, wood grain, and braided cable for focus cues to latch onto. In another scene with a window in the background (\texttt{scene\_20261206\_184639\_f9a7d7}; Figure~\ref{fig:depth-qual}(b) and Figure~\ref{fig:app-screenshots}(c)), LiDAR does well on the tree and ottoman ($56.1\%$ valid), but the window looks like it doesn't exist ($43.9\%$ of the frame is blank). If you gave this to a multimodal LLM and asked it how far things are outside the window, it would have to just guess, lie, or give up. DfF produces dense depth estimates right through the glass as if it weren't there at all (though without tape/laser ground truth behind the glass, I can only inspect those estimates qualitatively).
+
+\subsection{Core Research Questions}
+This project is designed to answer the following research questions to close the gap as much as possible:
+\begin{enumerate}
+  \item How accurately and efficiently can classical DfF reconstruct metric depth on mobile hardware compared to monocular foundation models?
+  \item How much does depth modality (DfF, Mono-FM, LiDAR) and representation (visual colormap vs.\ compact metric prompt) improve on-device vs.\ cloud VLM spatial reasoning?
+  \item How strongly does upstream depth error correlate with downstream VQA accuracy?
+\end{enumerate}
+
+% ============================================================================
+\section{Related Work}
+\label{sec:related}
+% ============================================================================
+
+\subsection{Classical and Neural Depth-from-Focus (DfF)}
+Classical focus measure operators such as Modified Laplacian~\cite{nayar1994shape} and Tenengrad form the basis of this work, and mobile focal-stack reconstruction builds directly on the feasibility demonstrated by Suwajanakorn et al.~\cite{suwajanakorn2015mobile}. To handle handheld tremor and lens focus breathing across swept focal planes without adding physical fiducial markers, FocusFusion performs markerless luminance-based image registration: on iOS, it uses an Accelerate inverse-compositional 4-DOF similarity Lucas--Kanade pyramid with Apple Vision homographic and translational registration fallbacks, while the offline Python reference implementation uses multi-scale OpenCV Enhanced Correlation Coefficient (ECC) affine alignment. Both paths fall back to a calibrated linear focus-breathing scale prior if texture is too weak.
+
+After building the 3D focus cost volume, FocusFusion actively applies edge-aware cost-volume filtering via Guided Image Filtering~\cite{he2012guided} across all 34 evaluated runs (with a joint bilateral filter also implemented as a selectable mode) to suppress noise on flat surfaces while preserving depth discontinuities. Modern learned DfF architectures such as Differential Focus Volume (DFV)~\cite{yang2022dfv} and AiF-DepthNet~\cite{wang2021aifdepthnet} go further by learning blur-aware representations that better resist textureless regions and focus breathing; FocusFusion's Python benchmark suite includes extensible adapter hooks for learned DfF checkpoints, though this report benchmarks classical DfF directly on real iPhone hardware.
+
+\subsection{Monocular Metric and Relative Depth Estimation}
+There is a large body of work on scale-ambiguous relative depth foundation models such as Depth Anything V2~\cite{yang2024depthanythingv2}, as well as camera-intrinsics-aware zero-shot metric depth estimation such as Depth Pro~\cite{bochkovskii2025depthpro}. In the Depth \& 3D Benchmark, I evaluate \emph{both} families---relative \texttt{Depth Anything V2 Small} and \texttt{Large} (oracle-aligned per scene to LiDAR) and zero-shot metric \texttt{Depth Pro} (rescaled with known camera focal length). For downstream spatial VQA ablations, I use metric \texttt{Depth Pro} as the \texttt{mono\_fm} depth source so it can compete fairly alongside passive DfF and active smartphone LiDAR without requiring oracle per-scene LiDAR scaling.
+
+\subsection{Spatial Reasoning in VLMs and Edge Multimodal Inference}
+To ground spatial queries on specific scene locations, this project uses visual prompting via Set-of-Mark (SoM)~\cite{yang2024setofmark}, drawing numbered markers directly on the reference RGB and depth maps. Its 3D/spatial VQA question templates are modeled after work such as SpatialVLM~\cite{chen2024spatialvlm}. On the mobile inference side, the iOS app integrates quantized on-device VLMs via Apple MLX, supporting both SmolVLM2~\cite{marafioti2025smolvlm} and FastVLM~\cite{vasu2025fastvlm} model presets; the measured on-device benchmark results reported here evaluate \texttt{SmolVLM2-500M-Video-Instruct-mlx-4bit}.
+
+FocusFusion bridges a gap that prior work rarely crosses together: pairing \emph{real mobile focal-stack hardware captures} with \emph{both} 2D/3D depth evaluation and controlled 7-cell VLM input ablations on the exact same physical scenes.
+
+% ============================================================================
+\section{System Design: Sensing Approach and Machine Learning Models}
+\label{sec:design}
+% ============================================================================
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/architecture_padded.png}
+  \caption{End-to-end FocusFusion system architecture spanning on-device AVFoundation capture (\texttt{Scene Bundle v1}), Metal DfF reconstruction, MLX on-device VLM inference, and offline Python evaluation pipelines (\texttt{focusfusion\_dff}, \texttt{focusfusion\_eval}, \texttt{focusfusion\_vqa}).}
+  \label{fig:architecture}
+\end{figure}
+
+\subsection{End-to-End Pipeline and Scene Bundle v1}
+For the architecture (Figure~\ref{fig:architecture}), I basically split the system into two domains: mobile and not mobile. On iOS (\texttt{FocusFusionCapture}, targeting iOS~17+), the app collects sensor data from the camera and LiDAR, processes it, and saves it. It can then run on-device processing for both Metal DfF and MLX VLM inference. Because running dozens of foundation-model comparisons and multi-model ablations directly on my iPhone~13~Pro was impractical, I also built a Python counterpart that mirrors the classical DfF pipeline and runs two offline evaluation suites: the \textbf{Depth \& 3D Benchmark} and the \textbf{Spatial Reasoning Benchmark}.
+
+Both domains communicate through a single self-contained directory format called \textbf{\texttt{Scene Bundle v1}}. Every captured scene lives in \texttt{scene\_<timestamp>\_<id>/} with:
+\begin{itemize}
+  \item \emph{Raw capture inputs:} \texttt{metadata.json} (device hardware, RGB and LiDAR $3\times 3$ intrinsics, capture mode, locked exposure/white balance, and requested vs.\ actual \texttt{lensPosition} per frame), \texttt{rgb\_reference.png} ($1560\times 1170$ landscape or $1170\times 1560$ portrait), \texttt{rgb\_frames/\allowbreak frame\_00..N.png} ($12$ or $24$ focal-sweep frames), \texttt{lidar\_depth.bin} (little-endian \texttt{Float32} meters on the $320\times 240$ or $240\times 320$ LiDAR grid), and \texttt{lidar\_confidence.bin} (\texttt{UInt8} values in $\{0, 1, 2\}$).
+  \item \emph{Derived artifacts:} \texttt{dff\_depth.bin} (full RGB-resolution \texttt{Float32} meters), \texttt{dff\_confidence.bin} (working-resolution $[0,1]$ focus-peak confidence), \texttt{dff\_run\_metadata.json} (LUT fingerprint, timings, and memory snapshots), \texttt{mono\_fm\_depth.bin} (exported \texttt{Depth Pro} depth map), \texttt{som\_markers.json} (numbered Set-of-Mark coordinates), and \texttt{ondevice\_vlm\_runs.json} (measured device predictions and telemetry).
+\end{itemize}
+Crucially, I enforce strict separation between sensing and evaluation: standalone DfF inference never reads \texttt{lidar\_depth.bin} or \texttt{lidar\_confidence.bin}. LiDAR is strictly reserved for offline calibration fitting, ground-truth comparison, and the explicit LiDAR ablation cells.
+
+\subsection{Computational Sensing: Focal Sweep and Classical DfF}
+\label{sec:design-dff}
+The sensing pipeline turns a standard smartphone VCM autofocus lens into a passive metric rangefinder in five stages:
+
+\paragraph{Calibrated Diopter Sweep (\texttt{DiopterSchedule}).}
+Before each sweep, \texttt{CameraSessionCoordinator} locks auto-exposure and auto-white-balance so focus blur---not brightness or color shifts---is the primary signal changing across frames. It then steps the camera through $N \in [10, 24]$ focus planes (default 24; my earliest 6 captures used 12) spaced uniformly in optical power (diopters $D \in [0.2, 4.0]\,\text{m}^{-1}$, corresponding to $0.25\text{--}5.0$\,m) mapped through the active calibration LUT. Spacing in diopters allocates more frames to the near field, where blur changes rapidly with distance, and fewer frames to the far field, where depth-of-field grows wide.
+
+\paragraph{Markerless Focal Stack Registration and Focus Breathing Compensation.}
+Frames are downsampled to working resolution ($640\times 480$ or $480\times 640$) and converted to BT.709 grayscale luminance. On iOS (\texttt{FocalStackRegistration.swift}), each frame is aligned to the reference frame using an Accelerate inverse-compositional 4-DOF similarity Lucas--Kanade pyramid, falling back to Apple Vision homographic and translational registration if needed. In Python (\texttt{focusfusion\_dff/registration.py}), alignment uses multi-scale OpenCV ECC (\texttt{cv2.findTransformECC}, \texttt{MOTION\_AFFINE}). Validation guardrails reject low-texture or degenerate warps ($\text{minGradientEnergy} = 0.0020$ on iOS, $0.0025$ in Python; $|\theta| \le 8^\circ$; anisotropy $\le 0.06$; scale $\in [0.85, 1.20]$; translation $\le 15\%$). Whenever a frame fails these checks, it falls back to a calibrated linear focus-breathing scale prior $s(u) = m_{\text{breath}}\,u + b_{\text{breath}}$ (for example, $m_{\text{breath}} = -0.0770$, $b_{\text{breath}} = 1.0591$ in \texttt{data/calibration\_lut.json}).
+
+\paragraph{Metal 3D Focus Cost Volume and Guided Filtering (\texttt{DffShaders.metal}).}
+For every aligned slice, a Metal compute shader computes a per-pixel sharpness score using the \emph{Modified Laplacian} operator (with Tenengrad also supported) using Catmull--Rom resampling at $2\times$ focus scale. To keep flat walls from producing wild random peaks while preserving sharp object boundaries, every cost-volume slice is filtered by an RGB-guided filter~\cite{he2012guided} ($r = 16$, $\varepsilon = 2\times 10^{-4}$; joint bilateral filtering is also implemented as an option). Across all 34 captures in the final dataset, every DfF run used \texttt{modified\_laplacian} with \texttt{guided} filtering.
+
+\paragraph{Sub-Frame Peak Interpolation and Confidence Refinement.}
+A Winner-Take-All (WTA) pass selects the sharpest discrete slice $k^\star$ per pixel. When $k^\star$ lies strictly inside the stack ($0 < k^\star < N - 1$), a parabola is fitted through slices $(k^\star - 1, k^\star, k^\star + 1)$ to recover a continuous sub-frame \texttt{lensPosition} estimate $\hat{u}(x,y)$ and a peak confidence score $c(x,y) \in [0, 1]$; boundary peaks at $0$ or $N - 1$ skip extrapolation, clamp safely, and scale confidence by $0.25$. An optional RGB-guided confidence-weighted refinement pass ($r = 40$, $w_{\min} = 10^{-4}$) then propagates reliable focus estimates into nearby low-texture regions, and the working-resolution confidence map is saved to \texttt{dff\_confidence.bin}.
+
+\paragraph{Metric $1/d$ Lens Calibration (\texttt{calibration\_lut.json}).}
+Under the thin-lens equation, reciprocal distance ($1/d$, in diopters) scales roughly linearly with lens displacement. Rather than assuming fixed factory optics, I fit a device-specific calibration curve mapping continuous \texttt{lensPosition} $u \in [0,1]$ to metric depth:
+\begin{equation}
+  \frac{1}{d(u)} = a u + b + c u^2, \qquad
+  d(u) = \frac{1}{\operatorname{clip}\!\left(a u + b + c u^2,\; D_{\min},\; D_{\max}\right)}.
+  \label{eq:lut}
+\end{equation}
+Paired calibration pixels are aggressively filtered to keep only high-confidence LiDAR ($\text{conf}=2$, $d \in [0.25, 5.0]$\,m), eroded away from depth edges (kernel 5), restricted to low LiDAR gradient ($\le 0.08$\,m), non-boundary DfF peaks, and DfF confidence $\ge 0.45$, and balanced across $0.10$\,D bins (up to 1{,}000 samples per bin) before robust outlier rejection. Both on-device and Python fitters evaluate robust affine ($c=0$, Huber/RANSAC) and ridge-regularized quadratic models, verifying strict negative monotonicity ($\frac{d(1/d)}{du} < 0$) across the usable domain. The active iPhone~13~Pro LUT used for the final runs (\texttt{data/calibration\_lut.json}, fitted on 3 scenes---\texttt{afe88d}, \texttt{0a63fe}, and \texttt{015bc8}---with $644{,}709$ raw pixels $\rightarrow$ $8{,}000$ bin-balanced samples $\rightarrow$ $7{,}559$ post-outlier-filtered fitted samples) uses \texttt{quadratic\_inv\_depth} ($a=-1.505$, $b=4.925$, $c=-4.687$), achieving $R^2_{\text{diopter}} = 0.690$, $\text{RMSE}_{\text{diopter}} = 0.127\,\text{D}$, $\text{AbsRel} = 0.181$, and $\text{RMSE} = 0.636$\,m on the calibration set---improving noticeably over Huber affine ($R^2_{\text{diopter}} = 0.599$, $\text{AbsRel} = 0.235$, $\text{RMSE} = 0.706$\,m). Those 3 calibration scenes are included in the 34-scene benchmark summary; Section~\ref{sec:eval-depth} also reports the held-out 31-scene metrics excluding them.
+
+\subsection{Depth Baselines and Spatial VLM Models}
+\label{sec:design-models}
+
+\paragraph{Depth Baselines (Depth \& 3D Benchmark).}
+I compare six depth outputs across four distinct method configurations:
+\begin{itemize}
+  \item \emph{Classical DfF (\texttt{classical\_dff}):} Zero-shot metric depth produced by the calibrated on-device Swift/Metal pipeline (\texttt{dff\_depth.bin}), with no per-scene LiDAR input.
+  \item \emph{Relative Mono-FM (\texttt{Depth Anything V2 Small} \& \texttt{Large})~\cite{yang2024depthanythingv2}:} Outputs relative inverse depth (disparity). The benchmark adapter converts disparity to a depth proxy via $1 / \max(\text{disp}, 10^{-4})$ and computes two \emph{oracle-aligned} variants per scene by fitting either a median scale factor or least-squares affine transform against ground-truth LiDAR ($\text{conf}\ge 1$).
+  \item \emph{Metric Mono-FM (\texttt{Apple Depth Pro})~\cite{bochkovskii2025depthpro}:} Zero-shot metric depth rescaled with the exact saved RGB focal length $f_x$ from \texttt{metadata.json} and clamped to $[0.05, 50.0]$\,m. This model also exports \texttt{mono\_fm\_depth.bin} for downstream VQA ablations.
+\end{itemize}
+The adapter interface in \texttt{python/focusfusion\_eval/adapters.py} also defines extensible hooks for learned DfF checkpoints (such as DFV~\cite{yang2022dfv} and AiF-DepthNet~\cite{wang2021aifdepthnet}, plus custom PyTorch/TorchScript wrappers), which were not executed on the final 34-scene run because pretrained checkpoints were out of scope for the deadline.
+
+\paragraph{On-Device and Cloud VLMs.}
+On device, \texttt{FocusFusionCapture} runs 4-bit quantized VLMs locally via MLX-Swift. The primary measured model across all captures is \texttt{SmolVLM2-500M-Video-\allowbreak Instruct-mlx-4bit}, while the app also includes presets and RAM headroom gates for \texttt{FastVLM-0.5B} ($1200$\,MB floor), \texttt{FastVLM-1.5B} ($1750$\,MB floor), and \texttt{SmolVLM2-2.2B} ($2100$\,MB floor). For cloud comparison, I evaluated 11 API models via OpenRouter covering frontier, mid-tier, and low-latency flash models: Gemini~4~Neon, Gemini~4~Hydrogen, Claude~Opus~5.5, Claude~Sonnet~5.5, GPT-6.2~Sol, GPT-6.1~Terra, GPT-6~Luna, Kimi~K3.1~Pro, GLM~5.3~Flash, DeepSeek~V4.1~Flash, and Hy4~Flash.
+
+\paragraph{7-Cell Input Ablation Matrix.}
+Every cloud model is tested on seven conditions per question: \texttt{rgb\_only}, plus $\{\text{DfF}, \text{Mono-FM (Depth Pro)}, \text{LiDAR}\} \times \{\text{visual\_colormap}, \text{metric\_prompt}\}$. The on-device model runs the five shared cells (\texttt{rgb\_only}, DfF visual/metric, and LiDAR visual/metric), since running \texttt{Depth Pro} on the phone itself is not feasible.
+\begin{itemize}
+  \item \emph{Visual Colormap (\texttt{visual\_colormap}):} Pairs the SoM-annotated RGB image (resized to at most 896\,px on the long edge) with a matching depth map rendered in a fixed-range ($[0.25, 5.0]$\,m) Turbo colormap and legend bar.
+  \item \emph{Compact Metric Prompt (\texttt{metric\_prompt}):} Sends only the SoM-annotated RGB image plus a concise text summary listing each marker's median sampled depth and interquartile spread---eliminating the second depth image entirely and roughly halving token consumption.
+\end{itemize}
+
+% ============================================================================
+\section{Implementation and Data}
+\label{sec:implementation}
+% ============================================================================
+
+\paragraph{iOS Capture and Inference App (\texttt{FocusFusionCapture}).}
+Built in Swift, SwiftUI, Metal, Accelerate, Vision, and MLX-Swift, the app coordinates synchronized RGB + LiDAR capture via \texttt{CameraSessionCoordinator} (\texttt{AVCaptureVideoDataOutput} and \texttt{AVCaptureDepthDataOutput}). All 34 final captures were recorded in \texttt{single\_session} mode with live LiDAR coverage monitoring (flagging scenes below $15\%$ valid coverage).
+
+A major practical engineering hurdle was keeping an iPhone~13~Pro ($5941$\,MB usable RAM) from being killed by iOS Jetsam when transitioning from Metal DfF to a 4-bit VLM. To avoid OOM crashes, I built explicit resource teardown in \texttt{DfFScratchContext} (releasing transient textures and buffers after reconstruction), preview session pausing (\texttt{setPreviewPaused}) whenever modal sheets cover the camera (also saving power), and staged memory gating in \texttt{VLMResourceCoordinator} that checks \texttt{os\_proc\_available\_memory()} against a model-specific safety floor ($900$\,MB for \texttt{SmolVLM2-500M}) before loading weights. Every VLM run logs \texttt{task\_vm\_info} \texttt{phys\_footprint}, TTFT, decode tokens/s, end-to-end latency, and \texttt{ProcessInfo.thermalState}. I also persisted working-resolution \texttt{dff\_confidence.bin} so \texttt{DepthComparisonView} can render transparency-masked Turbo overlays that reveal the underlying RGB wherever focus evidence is weak.
+
+\paragraph{Offline Python Tooling (\texttt{python/}).}
+Three modular Python packages drive reproducible offline processing:
+\begin{itemize}
+  \item \texttt{focusfusion\_dff}: Independent calibration, inference, and LiDAR evaluation CLIs mirroring the Swift/Metal pipeline (verified with pytest unit tests and diagnostic registration overlays).
+  \item \texttt{focusfusion\_eval}: The Depth \& 3D Benchmark runner implementing uniform depth adapters, 2D error metrics, 3D pinhole back-projection, symmetric Chamfer Distance, thresholded F-score ($\tau \in \{0.02, 0.05\}$\,m), PLY export, and an optional CoreML export/profiling harness for \texttt{Depth Anything V2 Small} (\texttt{scripts/profile\_coreml\_depth\_anything.py}).
+  \item \texttt{focusfusion\_vqa}: Deterministic SoM ground-truth extraction, QA overlay/manifest generation, 7-cell ablation construction, disk-cached OpenRouter cloud execution, on-device \texttt{ondevice\_vlm\_runs.json} ingestion (preserving \texttt{device\_measured} provenance), strict JSON parsing with regex fallback and unit normalization, Pareto reporting, and Depth \& 3D vs.\ Spatial Reasoning depth-error correlation analysis.
+\end{itemize}
+
+\paragraph{Captured Dataset and Filtering.}
+I collected 39 \texttt{Scene Bundle v1} captures on an iPhone~13~Pro (\texttt{iPhone14,2}); 34 passed automated bundle validation (\texttt{scripts/verify\_scene\_bundle.py}) and 5 invalid captures were quarantined in \texttt{data/invalid\_captures/}. As summarized in Table~\ref{tab:dataset}, the 34 valid scenes cover 12 \texttt{indoor\_general} and 22 \texttt{indoor\_hallway} environments ($4$ static, $30$ handheld motion; $16$ textured, $18$ low-texture). Twenty-eight captures contain 24 focal-sweep frames and the earliest 6 contain 12 frames.
+
+Across those 34 scenes, I placed 138 SoM markers (example overlay in Figure~\ref{fig:qa-overlay}). Strikingly, $44$ of the $138$ markers ($31.9\%$) had \texttt{null} median LiDAR depth because of minimum-range blind spots ($\sim 0.70$\,m), specular drop-outs, or FOV margins. Applying automated patch-confidence screening ($\text{conf}=2$, $\ge 5$ valid pixels, $\ge 25\%$ valid patch ratio, and $\ge 0.05$\,m ordinal separation) rejected $46$ markers in \texttt{qa\_audit\_manifest.json} ($92$ remained \texttt{pending} manual review) and produced $340$ total generated questions ($136$ across the 4-template iOS subset, of which $57$ were \texttt{audit\_rejected} as low-confidence and $79$ remained \texttt{pending}). Cloud models executed all $79 \times 7 = 553$ calls per model ($0$ failed), while on-device ran all $136 \times 5 = 680$ matched calls across the 5 shared cells (plus $7$ unmatched legacy/re-annotated entries---$5$ on \texttt{scene\_20261205\_003850\_428435} and $2$ on \texttt{scene\_20261207\_022659\_7f18db}, including $1$ cancelled run---totalling $687$ logged telemetry records). Excluding $9$ ambiguous ordinal pairs from the $79$ non-rejected items leaves $N = 70$ evaluated questions per ablation cell spanning 25 scenes: $25$ \texttt{metric\_distance}, $20$ \texttt{depth\_gap}, $17$ \texttt{relative\_ordinal}, and $8$ \texttt{multi\_object\_ordering}. Because those 92 remaining markers still sit at \texttt{pending} rather than fully hand-verified ground truth, I note stricter manual auditing as a clear priority in Section~\ref{sec:limitations}.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the FocusFusion Captured Dataset and Evaluation Benchmarks (iPhone~13~Pro, \texttt{iPhone14,2}).}
+\label{tab:dataset}
+\small
+\begin{tabular}{lp{0.66\textwidth}}
+\toprule
+\textbf{Attribute} & \textbf{Specification / Count} \\
+\midrule
+Capture hardware & iPhone 13 Pro ($5941$\,MB usable RAM, back wide + LiDAR) \\
+RGB / LiDAR grid resolution & $1560 \times 1170$ (or $1170 \times 1560$) RGB; $320 \times 240$ (or $240 \times 320$) LiDAR \\
+DfF working resolution & $640 \times 480$ (or $480 \times 640$), upsampled to RGB grid \\
+Focal sweep stack size & $34$ valid scenes ($28$ with $24$ frames, $6$ with $12$ frames; $5$ invalid quarantined) \\
+Scene condition tags & $12$ \texttt{indoor\_general}, $22$ \texttt{indoor\_hallway}; $4$ \texttt{static}, $30$ \texttt{handheld}; $16$ \texttt{textured}, $18$ \texttt{low\_texture} \\
+SoM markers placed & $138$ total ($44$ / $31.9\%$ with \texttt{null} LiDAR; $46$ auto-rejected, $92$ \texttt{pending} review) \\
+Spatial VQA evaluation set & $N=70$ evaluated questions/cell across 25 scenes ($79$ non-rejected $\times 7 = 553$ cloud calls/model; $25$ metric dist., $20$ depth gap, $17$ ordinal, $8$ ordering) \\
+On-device telemetry logged & $687$ \texttt{SmolVLM2-500M} runs ($680$ matched across 5 shared cells + $7$ unmatched/1 cancelled); $34$ Metal DfF runs \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{vqa_benchmark/qa_overlays/scene_20261204_044857_f3e42f_qa.png}
+  \caption{Example Set-of-Mark (SoM) QA overlay (\texttt{scene\_20261204\_044857\_f3e42f}): reference RGB with numbered markers (left) paired with high-confidence LiDAR depth ($\text{conf}=2$) used for deterministic VQA ground-truth extraction (right).}
+  \label{fig:qa-overlay}
+\end{figure}
+
+% ============================================================================
+\section{Evaluation: Metrics, Baselines, and Results}
+\label{sec:evaluation}
+% ============================================================================
+
+The first set of evaluations compares DfF and monocular baselines against LiDAR. The second set evaluates multimodal LLMs, seeing which models perform better and which sensors help them the most. Up front, I want to be honest about the core caveat: this methodology is limited because LiDAR doesn't always give useful data. I did my best to filter invalid pixels out for these benchmarks, but that means it misses out on those edge cases---like close-range surfaces and windows---where DfF really shines.
+
+\subsection{Depth and 3D Reconstruction Evaluation}
+\label{sec:eval-depth}
+
+I evaluate 2D depth error on high-confidence LiDAR pixels ($\text{conf}=2$) using $\text{AbsRel}$, $\text{RMSE}$, $\text{MAE}$, and threshold accuracy $\delta_1 = \operatorname{frac}(\max(d/\hat{d}, \hat{d}/d) < 1.25)$. (Across all 34 valid iPhone~13~Pro captures, \texttt{lidar\_confidence.bin} contains only values $\{0, 2\}$ with zero $\text{conf}=1$ pixels, so legacy $\text{conf}\ge 1$ labels on diagnostic panels evaluate the exact same pixel masks as $\text{conf}=2$.) For 3D geometry, I back-project both predicted and LiDAR depth maps using camera intrinsics and compute \emph{symmetric Chamfer $L_1$ distance}---the average of the mean nearest-neighbor Euclidean distances from each point in the predicted cloud to the LiDAR cloud and vice versa (in meters)---alongside 3D F-score at $\tau \in \{0.02, 0.05\}$\,m. Table~\ref{tab:depth-results} reports both mean and median metrics along with runtime latency.
+
+\paragraph{Why Depth Anything V2 Mean Errors Looked Huge.}
+In my presentation I flagged that some off-the-shelf monocular depth results looked absurdly bad in the mean bar chart (Figure~\ref{fig:depth-2d}). Investigating the adapter code explained it completely: \texttt{Depth Anything V2} outputs relative disparity, and converting disparity to depth via $1 / \max(\text{disp}, 10^{-4})$ blows up near-zero disparity pixels (windows, far walls, shadows) to values near $10{,}000$, which oracle least-squares/median scaling then propagates into extreme outliers. That is why \texttt{DAv2-L} has a mean RMSE of $29{,}471$\,m under median scaling while its \emph{median} RMSE is $2.121$\,m---and with per-scene oracle affine alignment, \texttt{DAv2-S} actually posts the best median accuracy ($\text{AbsRel}_{\text{med}} = 0.099$, $\delta_{1,\text{med}} = 0.914$) and tightest 3D point-cloud match (Chamfer $L_1 = 0.230$\,m, F@5\,cm $= 0.331$). Crucially, those numbers require per-scene oracle LiDAR alignment, so they are \emph{not} deployable without a reference depth sensor.
+
+\paragraph{Zero-Shot Metric Trade-off: Classical DfF vs.\ Depth Pro.}
+Comparing the two methods that require zero per-scene LiDAR, \texttt{Depth Pro} is clearly stronger overall ($\text{AbsRel}_{\text{mean}} = 0.266$, $\text{RMSE}_{\text{mean}} = 0.642$\,m, $\delta_{1,\text{mean}} = 0.669$, Chamfer $L_1 = 0.307$\,m), but it averages $19.68$\,s per image on Mac Apple Silicon MPS---far too slow for interactive mobile capture. Classical DfF runs completely on-device on iPhone~13~Pro in $2.13$\,s median ($1937.8$\,ms CPU registration + $151.8$\,ms Metal GPU compute) with $183.5$\,MB median peak RAM. Excluding the 3 LUT calibration scenes (\texttt{afe88d}, \texttt{0a63fe}, and \texttt{015bc8}) yields very similar held-out 31-scene numbers: Classical DfF achieves $\text{AbsRel} = 0.386/0.390$, $\text{RMSE} = 1.301/1.162$\,m, $\delta_1 = 0.318/0.262$, Chamfer $L_1 = 0.579$\,m, and F@5\,cm $= 0.106$ (vs.\ \texttt{Depth Pro} $\text{AbsRel} = 0.282/0.187$, $\text{RMSE} = 0.681/0.597$\,m, $\delta_1 = 0.638/0.831$; \texttt{DAv2-S} affine $\text{AbsRel}_{\text{med}} = 0.105$, $\delta_{1,\text{med}} = 0.906$), confirming that the 3 calibration scenes do not materially inflate the aggregate. In 3D point-cloud comparisons (Figure~\ref{fig:depth-3d}), both zero-shot F@5\,cm values are modest ($\sim 0.11$), showing there is real room to improve over classical DfF if the goal is a point cloud that closely matches LiDAR's.
+
+\paragraph{Where Classical DfF Works vs.\ Breaks Down.}
+Stratifying median accuracy across scene conditions (Table~\ref{tab:depth-stratified}) shows the physics clearly. Classical DfF performs meaningfully better on \texttt{indoor\_general} scenes ($\text{AbsRel}_{\text{med}} = 0.251$, $\text{RMSE}_{\text{med}} = 0.515$\,m, $\delta_{1,\text{med}} = 0.556$), static captures ($\text{RMSE}_{\text{med}} = 0.386$\,m), textured scenes ($\text{AbsRel}_{\text{med}} = 0.289$ vs.\ $0.484$ low-texture), and mid-range $0.5\text{--}3.0$\,m regions ($\text{AbsRel}_{\text{med}} = 0.268$, $\text{RMSE}_{\text{med}} = 0.655$\,m, $\delta_{1,\text{med}} = 0.479$). Blank hallway walls drive most of the error inflation ($\text{RMSE}_{\text{med}} = 1.762$\,m on \texttt{indoor\_hallway}, $\delta_{1,\text{med}} = 0.188$), confirming that passive defocus struggles whenever there are no high-frequency edges to measure. Notably, \texttt{Depth Pro} drops sharply on the small \texttt{Static} subgroup ($N=4$, $\delta_{1,\text{med}} = 0.015$, $\text{AbsRel}_{\text{med}} = 0.839$): verifying \texttt{metadata.json} intrinsics ruled out any portrait/landscape $f_x$ mismatch (\texttt{f3e42f}/\texttt{66708c}: $1560\times 1170$, $f_x=1244.0$; \texttt{4e8470}: $1170\times 1560$, $f_x=1226.0$). Instead, 3 of the 4 static captures are ambiguous close-range flat scenes---\texttt{f3e42f} and \texttt{66708c} are near-identical downward views of a wood floor and table leg at $0.74\text{--}0.75$\,m lacking horizon cues (where \texttt{Depth Pro} overestimates $1.40\text{--}1.63$\,m, $1.88\times\text{--}2.19\times$ too far, while Classical DfF locks onto the wood grain at $0.81$\,m, $\delta_1 = 0.808, 0.869$), and \texttt{4e8470} frames a ping-pong net against a blank wall ($\delta_1 = 0.005$); only \texttt{46c7d1} succeeds ($\delta_1 = 0.880$).
+
+\begin{table}[t]
+\centering
+\caption{Depth \& 3D Benchmark across all $34$ captured scenes ($\text{conf}=2$). Top block: zero-shot metric methods (no per-scene LiDAR); bottom block: oracle-aligned methods fitting per-scene scale or affine parameters to LiDAR. Classical DfF latency is measured end-to-end on iPhone~13~Pro (median $2127.1$\,ms: $1937.8$\,ms registration + $151.8$\,ms Metal GPU); monocular foundation-model latencies are mean offline inference times on Mac Apple Silicon MPS.}
+\label{tab:depth-results}
+\scriptsize
+\setlength{\tabcolsep}{3.8pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Method} & \textbf{Oracle?} & \textbf{AbsRel} & \textbf{RMSE (m)} & \textbf{MAE (m)} & \textbf{$\delta_1 \uparrow$} & \textbf{Chamfer $L_1$ (m)} & \textbf{F@5\,cm $\uparrow$} & \textbf{Latency} \\
+ & & \textbf{Mean / Med} & \textbf{Mean / Med} & \textbf{Mean / Med} & \textbf{Mean / Med} & \textbf{Mean} & \textbf{Mean} & \textbf{(ms)} \\
+\midrule
+Classical DfF (iPhone Metal) & No & 0.379 / 0.369 & 1.270 / 1.162 & 1.052 / 0.901 & 0.346 / 0.310 & 0.572 & 0.112 & 2{,}127 (med) \\
+Depth Pro (Metric Mono-FM) & No & 0.266 / 0.169 & 0.642 / 0.515 & 0.507 / 0.425 & 0.669 / 0.872 & 0.307 & 0.114 & 19{,}677 \\
+\midrule
+Depth Anything V2-S (Median) & Yes & 4.289 / 0.342 & 268.3 / 1.538 & 13.01 / 0.839 & 0.582 / 0.550 & 0.719 & 0.154 & 457 \\
+Depth Anything V2-S (Affine) & Yes & 3.493 / 0.099 & 217.5 / 0.302 & 10.48 / 0.224 & 0.828 / 0.914 & 0.230 & 0.331 & 468 \\
+Depth Anything V2-L (Median) & Yes & 375.8 / 0.442 & 29471 / 2.121 & 1259 / 1.232 & 0.572 / 0.573 & 0.743 & 0.175 & 1{,}178 \\
+Depth Anything V2-L (Affine) & Yes & 240.9 / 0.109 & 15544 / 0.357 & 731.6 / 0.237 & 0.821 / 0.899 & 0.220 & 0.331 & 1{,}189 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Median depth accuracy ($\text{conf}=2$) stratified by scene category, motion, texture, and mid-range depth ($N=34$ scenes; $N=33$ have valid pixels inside $0.5\text{--}3.0$\,m).}
+\label{tab:depth-stratified}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccc}
+\toprule
+\textbf{Subgroup} & \textbf{$N$} & \textbf{Classical DfF} & \textbf{Depth Pro} & \textbf{DAv2-S (Affine)} \\
+ & & \textbf{AbsRel / RMSE / $\delta_1$} & \textbf{AbsRel / RMSE / $\delta_1$} & \textbf{AbsRel / RMSE / $\delta_1$} \\
+\midrule
+All scenes & 34 & 0.369 / 1.162 / 0.310 & 0.169 / 0.515 / 0.872 & 0.099 / 0.302 / 0.914 \\
+Static & 4 & 0.275 / 0.386 / 0.540 & 0.839 / 0.736 / 0.015 & 0.035 / 0.097 / 0.975 \\
+Handheld motion & 30 & 0.369 / 1.220 / 0.305 & 0.159 / 0.479 / 0.891 & 0.115 / 0.318 / 0.892 \\
+Textured & 16 & 0.289 / 1.103 / 0.431 & 0.124 / 0.429 / 0.917 & 0.083 / 0.248 / 0.928 \\
+Low texture & 18 & 0.484 / 1.496 / 0.188 & 0.197 / 0.609 / 0.825 & 0.130 / 0.341 / 0.866 \\
+Indoor general & 12 & 0.251 / 0.515 / 0.556 & 0.233 / 0.457 / 0.547 & 0.064 / 0.154 / 0.951 \\
+Indoor hallway & 22 & 0.405 / 1.762 / 0.188 & 0.149 / 0.609 / 0.881 & 0.130 / 0.392 / 0.874 \\
+Mid-range ($0.5\text{--}3.0$\,m) & 33 & 0.268 / 0.655 / 0.479 & 0.216 / 0.495 / 0.777 & 0.116 / 0.295 / 0.877 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[tbp]
+  \centering
+  \begin{subfigure}{\textwidth}
+    \centering
+    \includegraphics[width=0.95\textwidth]{eval/heldout/scene_20261204_045016_66708c_comparison.png}
+    \caption{Held-out static floor scene \texttt{scene\_20261204\_045016\_66708c} (excluded from the 3-scene calibration LUT): RGB, Classical DfF depth, LiDAR reference, and DfF peak confidence map. Because no $\text{conf}=1$ pixels exist in these captures, the $\text{conf}\ge 1$ label matches $\text{conf}=2$.}
+  \end{subfigure}
+  \vspace{6pt}
+  \begin{subfigure}{\textwidth}
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/scene_f9a7d7_2x4.png}
+    \caption{Multi-method comparison (rearranged $2\times 4$ grid for legibility) on complex indoor window scene \texttt{scene\_20261206\_184639\_f9a7d7} showing RGB, LiDAR GT (blank across the glass pane; $\text{conf}\ge 1$ equals $\text{conf}=2$), Classical DfF, Depth Anything V2 variants, and Depth Pro.}
+  \end{subfigure}
+  \caption{Qualitative depth reconstruction comparisons against LiDAR ground truth.}
+  \label{fig:depth-qual}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{track_b_captures/plots/method_comparison_2d.png}
+  \caption{Depth \& 3D Benchmark aggregate 2D metrics ($\text{AbsRel}$, $\text{RMSE}$, $\delta_1$) across all 34 scenes ($\text{conf}=2$; identical to $\text{conf}\ge 1$ since zero $\text{conf}=1$ pixels exist). Log-scale AbsRel and RMSE axes display both mean and median bars, illustrating how disparity-inversion outliers ($1/\max(\text{disp}, 10^{-4})$) inflate Depth Anything V2 means far above their medians.}
+  \label{fig:depth-2d}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{track_b_captures/plots/method_comparison_3d.png}
+  \caption{Depth \& 3D Benchmark aggregate 3D point-cloud metrics (symmetric Chamfer $L_1$ and F-score at $\tau=0.02$\,m and $0.05$\,m) across all 34 scenes ($\text{conf}=2$).}
+  \label{fig:depth-3d}
+\end{figure}
+
+\subsection{Spatial Reasoning VQA Evaluation}
+\label{sec:eval-vqa}
+
+Across the 5 shared cells (Table~\ref{tab:vqa-ablation}, Figures~\ref{fig:vqa-heatmap}--\ref{fig:vqa-leaderboard}), our winner by average was Google's relatively new model, \texttt{Gemini 4 Neon} ($67.1\%$ 5-cell mean, $92.9\%$ peak), followed by \texttt{Claude Opus 5.5} ($65.1\%$) and \texttt{Gemini 4 Hydrogen} ($64.3\%$). And our sad on-device model (\texttt{SmolVLM2-500M}) performed the worst at $33.1\%$---we can't blame him. Figure~\ref{fig:vqa-head2head} (and the ``Best Cloud'' bars in Figure~\ref{fig:vqa-templates}(b)) compares \texttt{SmolVLM2-500M} head-to-head against \texttt{GPT-6.2 Sol} rather than \texttt{Gemini 4 Neon} because \texttt{GPT-6.2 Sol} won the $100.0\%$ peak-cell tie-breaker by 5-cell mean ($63.1\%$ vs.\ $60.0\%$ for \texttt{GPT-6.1 Terra}). Either way, the gap on raw accuracy is kind of laughable ($63.1\%$ vs.\ $33.1\%$ mean, $100.0\%$ vs.\ $55.7\%$ peak): the reason you use on-device models is for latency, privacy, and efficiency---in this application, it's definitely not accuracy.
+
+\paragraph{Depth Modality and Representation Effects.}
+With most models, adding depth sensing improves performance---especially if you choose the right modality (Figure~\ref{fig:vqa-delta}). Again, we have to remember that LiDAR is the ground truth here so LiDAR cells look better than they actually are in the real world (where LiDAR drops out on close surfaces and glass). Under \texttt{lidar\_metric\_prompt}, nearly every cloud model hits $92.9\%\text{--}100.0\%$ accuracy, and even \texttt{SmolVLM2-500M} jumps from $20.0\%$ (RGB-only) to $55.7\%$---scoring $100.0\%$ on single-marker \texttt{metric\_distance} when given the number directly in text!
+
+More interestingly, looking at the non-LiDAR cells reveals a striking split between on-device and frontier cloud models (Figure~\ref{fig:vqa-delta}):
+\begin{itemize}
+  \item \emph{On-device gets a huge lift from depth:} \texttt{SmolVLM2-500M} improves $+5.7$\,pp with DfF visual colormap ($25.7\%$) and $+15.7$\,pp with DfF metric prompt ($35.7\%$), rescuing \texttt{metric\_distance} from $4.0\%$ (RGB-only) to $36.0\%$ (DfF metric prompt).
+  \item \emph{Frontier cloud models can actually be hurt by noisy depth:} \texttt{Gemini 4 Neon} drops $-5.7$\,pp on DfF visual and $-10.0$\,pp on DfF metric vs.\ its strong $60.0\%$ RGB-only baseline; \texttt{Claude Opus 5.5} and \texttt{Gemini 4 Hydrogen} show the same dip on DfF. I'm guessing that frontier labs are spending a lot of time training with simple RGB images so they don't have to think about extra sensing, so an imperfect secondary depth cue can overwrite an otherwise decent visual guess.
+  \item \emph{Metric prompts crush visual colormaps on small/flash models:} On \texttt{visual\_colormap} and RGB-only cells, \texttt{DeepSeek V4.1 Flash} suffers $42.9\%\text{--}52.9\%$ parse failures and \texttt{Hy4 Flash} suffers $71.4\%\text{--}80.0\%$ parse failures, whereas \texttt{metric\_prompt} drops parse failures to $0.0\%\text{--}1.4\%$ and boosts both models above $40\%$ on DfF and $100\%$ on LiDAR. That also partly answers why those cheap flash models didn't dominate visually despite low pricing: structured-output compliance and visual-colormap reading break down before their reasoning even starts.
+  \item \emph{Why 10 of 11 cloud models tie at $0.471$ on \texttt{Mono-FM Metric}:} That identical $33/70$ ceiling (with \texttt{GPT-6 Luna} just one question lower at $0.457$, and all 11 models within $\text{MAE}=0.452\text{--}0.462$\,m) is not a table error---cloud models copy the injected \texttt{Depth Pro} text numbers faithfully, so accuracy saturates directly at \texttt{Depth Pro}'s own agreement with LiDAR.
+\end{itemize}
+
+\paragraph{Task Template Breakdown (Figure~\ref{fig:vqa-templates}).}
+RGB-only models can already handle coarse ordinal ordering reasonably well (\texttt{relative\_ordinal}: $58.8\%$ on-device, $52.9\%\text{--}76.5\%$ cloud). Where RGB falls apart is metric scale: \texttt{SmolVLM2-500M} gets just $4.0\%$ on \texttt{metric\_distance} and $0.0\%$ on \texttt{depth\_gap} without depth. Injecting metric text fixes single-number extraction (\texttt{metric\_distance}: $100.0\%$ with LiDAR, $36.0\%$ with DfF), though the 500M model still struggles with subtraction/arithmetic (\texttt{depth\_gap} remains $5.0\%\text{--}10.0\%$ under metric prompts).
+
+\paragraph{Latency, Tokens, Cost, RAM, and Energy/Thermal Analysis.}
+It is definitely worthwhile to look at cost alongside accuracy (Table~\ref{tab:pareto}, Figure~\ref{fig:vqa-cost}). On-device inference costs $\$0.00$. \texttt{Gemini 4 Neon} performed the best, but it was obscenely expensive: $\$7.90$ just for this single benchmark run ($1.29$\,M tokens). Looking at the elbow of the cost--accuracy Pareto curve, if you have to pay money, the GPT models---especially \texttt{GPT-6.2 Sol} ($63.1\%$ mean, $\$1.50$) and \texttt{GPT-6.1 Terra} ($60.0\%$, $\$0.85$)---are probably good enough and much cheaper than Google's models. It is quite surprising to me that China's labs are not pushing the curve further here given how cheap they are; maybe there isn't as much focus on visual spatial reasoning yet (or, as noted above, strict JSON/colormap formatting hurt \texttt{DeepSeek V4.1 Flash} and \texttt{Hy4 Flash}). Metric prompts also cut total tokens roughly in half compared to visual colormaps ($422\text{--}425$ vs.\ $727\text{--}728$ tokens/query on-device; $906\text{--}1{,}268$ vs.\ $1{,}721\text{--}2{,}329$ on frontier cloud models) because no second depth image needs to be tokenized.
+
+Looking at speed vs.\ accuracy (Figure~\ref{fig:vqa-pareto}), sending a cloud request to \texttt{GLM 5.3 Flash} ($1.33$\,s mean, $50.9\%$ 5-cell mean, $\$0.08$) is actually faster than running on-device inference on \texttt{SmolVLM2-500M} ($3.01$\,s mean; $2.46$\,s median TTFT, $39.3$\,tok/s median decode). Of course, I had perfect WiFi during these tests, so it's both exciting and scary to see a cloud model beat local inference on latency. Still, I'm not too worried because none of the other cloud models came close to being as fast as on-device (the next fastest is \texttt{DeepSeek V4.1 Flash} at $6.33$\,s, and frontier models run $7.8\text{--}13.2$\,s). Plus, I'm running on an iPhone~13~Pro; much newer phones with faster Neural Engines and memory bandwidth should push that on-device dot significantly up and to the left.
+
+On memory (Figure~\ref{fig:vqa-ram}), \texttt{SmolVLM2-500M} stays tightly bounded at $1368.7\text{--}1393.6$\,MB peak physical footprint, with metric-prompt cells Pareto-optimal over visual colormaps because they skip encoding the extra image. Direct Watt/Joule power metering was not instrumented in the app, so I track \texttt{ProcessInfo.thermalState} alongside latency and preview-pausing as energy proxies: across all $687$ logged sequential iPhone~13~Pro VLM runs ($680$ matched benchmark calls + $7$ unmatched legacy/re-annotated entries, including $1$ cancelled run), peak thermal state hit \texttt{serious} in $659$ runs ($95.9\%$), \texttt{fair} in $9$ ($1.3\%$), and \texttt{nominal} in $19$ ($2.8\%$). Sustained on-device VLM inference clearly heats up a 2021-era phone fast, making direct Xcode Energy Gauge profiling an important next step.
+
+\paragraph{Upstream Depth Error vs.\ Downstream VQA Correlation.}
+Finally, joining per-scene Depth \& 3D Benchmark error with Spatial Reasoning Benchmark scores across $1{,}150$ scene--model pairs (Table~\ref{tab:correlation}, Figure~\ref{fig:correlation}) directly confirms my third research question: depth fidelity drives spatial reasoning. Overall, higher depth RMSE lowers VQA accuracy (Pearson $r = -0.345$, Spearman $\rho = -0.376$) and raises VQA metric MAE ($r = 0.439$). The relationship is even stronger for \texttt{metric\_prompt} cells ($r = -0.445$ for DfF, $r = -0.641$ for Mono-FM) because the model reads the depth numbers directly rather than interpreting colors. Stratifying by depth-error quartiles makes this concrete: on DfF metric prompts, mean VQA accuracy drops from $79.9\%$ in the lowest-error quartile (Q1, mean RMSE $0.336$\,m) down to $25.9\%$ in the highest-error quartile (Q4, mean RMSE $2.286$\,m). Better depth reconstruction directly pays off downstream.
+
+\begin{table}[t]
+\centering
+\caption{Spatial Reasoning Benchmark overall accuracy ($N=70$ evaluated questions/cell) across the 7 input ablations. \textbf{Bold} indicates the best non-LiDAR cell per row; LiDAR Metric Prompt serves as the sensor upper bound (with the caveat that LiDAR itself serves as ground truth).}
+\label{tab:vqa-ablation}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Model} & \textbf{RGB} & \textbf{DfF} & \textbf{DfF} & \textbf{Mono-FM} & \textbf{Mono-FM} & \textbf{LiDAR} & \textbf{LiDAR} & \textbf{5-Cell} \\
+ & \textbf{Only} & \textbf{Visual} & \textbf{Metric} & \textbf{Visual} & \textbf{Metric} & \textbf{Visual} & \textbf{Metric} & \textbf{Mean} \\
+\midrule
+\multicolumn{9}{l}{\textit{On-Device (iPhone 13 Pro, MLX 4-bit)}} \\
+SmolVLM2-500M & 0.200 & 0.257 & \textbf{0.357} & --- & --- & 0.286 & 0.557 & 0.331 \\
+\midrule
+\multicolumn{9}{l}{\textit{Cloud API (OpenRouter)}} \\
+Gemini 4 Neon & \textbf{0.600} & 0.543 & 0.500 & 0.514 & 0.471 & 0.786 & 0.929 & 0.671 \\
+Claude Opus 5.5 & 0.543 & 0.514 & 0.500 & \textbf{0.600} & 0.471 & 0.729 & 0.971 & 0.651 \\
+Gemini 4 Hydrogen & \textbf{0.557} & 0.471 & 0.443 & 0.529 & 0.471 & 0.757 & 0.986 & 0.643 \\
+GPT-6.2 Sol & 0.457 & 0.386 & 0.386 & \textbf{0.500} & 0.471 & 0.929 & 1.000 & 0.631 \\
+GPT-6.1 Terra & 0.400 & 0.343 & 0.400 & \textbf{0.471} & \textbf{0.471} & 0.857 & 1.000 & 0.600 \\
+Claude Sonnet 5.5 & \textbf{0.486} & 0.443 & 0.443 & 0.443 & 0.471 & 0.600 & 1.000 & 0.594 \\
+Kimi K3.1 Pro & 0.429 & 0.443 & 0.400 & \textbf{0.486} & 0.471 & 0.571 & 1.000 & 0.569 \\
+GPT-6 Luna & 0.371 & 0.371 & 0.414 & 0.429 & \textbf{0.457} & 0.457 & 1.000 & 0.523 \\
+GLM 5.3 Flash & 0.414 & 0.414 & 0.443 & 0.414 & \textbf{0.471} & 0.314 & 0.957 & 0.509 \\
+DeepSeek V4.1 Flash & 0.186 & 0.157 & 0.400 & 0.286 & \textbf{0.471} & 0.286 & 1.000 & 0.406 \\
+Hy4 Flash & 0.214 & 0.086 & 0.400 & 0.214 & \textbf{0.471} & 0.243 & 1.000 & 0.389 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Systems, token consumption, cost, and latency summary across all benchmarked VLMs (from \texttt{model\_summary\_and\_tokens.csv}).}
+\label{tab:pareto}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Model} & \textbf{Tier} & \textbf{5-Cell} & \textbf{Peak} & \textbf{Mean Lat.} & \textbf{Total Tok} & \textbf{Cost} & \textbf{Peak RAM} \\
+ & & \textbf{Mean Acc} & \textbf{Acc} & \textbf{(ms)} & \textbf{(Vis+Txt+Reas+Ans)} & \textbf{(USD)} & \textbf{(MB)} \\
+\midrule
+SmolVLM2-500M & iPhone 13 Pro & 0.331 & 0.557 & 3{,}007 & 371{,}390 & \$0.00 & 1{,}369--1{,}394 \\
+\midrule
+Gemini 4 Neon & Cloud API & 0.671 & 0.929 & 13{,}216 & 1{,}285{,}801 & \$7.90 & --- \\
+Claude Opus 5.5 & Cloud API & 0.651 & 0.971 & 9{,}846 & 778{,}989 & \$4.55 & --- \\
+Gemini 4 Hydrogen & Cloud API & 0.643 & 0.986 & 8{,}841 & 1{,}142{,}782 & \$2.88 & --- \\
+GPT-6.2 Sol & Cloud API & 0.631 & 1.000 & 7{,}885 & 625{,}911 & \$1.50 & --- \\
+GPT-6.1 Terra & Cloud API & 0.600 & 1.000 & 10{,}795 & 646{,}955 & \$0.85 & --- \\
+Claude Sonnet 5.5 & Cloud API & 0.594 & 1.000 & 7{,}819 & 773{,}513 & \$2.22 & --- \\
+Kimi K3.1 Pro & Cloud API & 0.569 & 1.000 & 8{,}407 & 888{,}037 & \$2.33 & --- \\
+GPT-6 Luna & Cloud API & 0.523 & 1.000 & 8{,}142 & 730{,}357 & \$0.13 & --- \\
+GLM 5.3 Flash & Cloud API & 0.509 & 0.957 & 1{,}333 & 691{,}420 & \$0.08 & --- \\
+DeepSeek V4.1 Flash & Cloud API & 0.406 & 1.000 & 6{,}329 & 844{,}305 & \$0.30 & --- \\
+Hy4 Flash & Cloud API & 0.389 & 1.000 & 8{,}858 & 1{,}092{,}429 & \$0.19 & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Correlation between upstream depth error (vs.\ LiDAR) and downstream VQA performance across DfF and Mono-FM ablations.}
+\label{tab:correlation}
+\scriptsize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Depth Source} & \textbf{Representation} & \textbf{$N$} & \textbf{Pearson $r$} & \textbf{Spearman $\rho$} & \textbf{Pearson $r$} \\
+ & & & \textbf{(RMSE vs.\ Acc)} & \textbf{(RMSE vs.\ Acc)} & \textbf{(dMAE vs.\ VQA MAE)} \\
+\midrule
+All & All & 1150 & $-0.345$ & $-0.376$ & $0.439$ \\
+All & Metric prompt & 575 & $-0.383$ & $-0.439$ & $0.458$ \\
+All & Visual colormap & 575 & $-0.311$ & $-0.316$ & $0.418$ \\
+DfF & Metric prompt & 300 & $-0.445$ & $-0.425$ & $0.356$ \\
+DfF & Visual colormap & 300 & $-0.245$ & $-0.178$ & $0.379$ \\
+Mono-FM & Metric prompt & 275 & $-0.641$ & $-0.571$ & $0.622$ \\
+Mono-FM & Visual colormap & 275 & $-0.492$ & $-0.395$ & $0.445$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{vqa_benchmark/presentation/01_ablation_matrix_heatmap.png}
+  \caption{7-cell spatial reasoning ablation matrix across on-device \texttt{SmolVLM2-500M} and 11 cloud VLMs ($N=70$ evaluated questions/cell).}
+  \label{fig:vqa-heatmap}
+\end{figure}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{vqa_benchmark/presentation/02_ablation_delta_vs_rgb.png}
+  \caption{Accuracy lift ($\Delta$ percentage points) relative to each model's RGB-only baseline. Depth consistently helps on-device \texttt{SmolVLM2-500M}, whereas noisy DfF/Mono-FM cues can hurt top RGB-strong cloud models.}
+  \label{fig:vqa-delta}
+\end{figure}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{vqa_benchmark/presentation/03_all_models_sorted_widescreen.png}
+  \caption{All benchmarked models sorted worst to best by 5-cell mean accuracy, showing RGB-only baseline (circles) and peak \texttt{lidar\_metric\_prompt} accuracy (diamonds).}
+  \label{fig:vqa-leaderboard}
+\end{figure}
+
+\begin{figure}[tp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{vqa_benchmark/presentation/04_best_ondevice_vs_best_cloud.png}
+  \caption{Head-to-head comparison between on-device \texttt{SmolVLM2-500M} (iPhone~13~Pro) and \texttt{GPT-6.2 Sol} across conditions, templates, latency, tokens, and API cost.}
+  \label{fig:vqa-head2head}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \begin{subfigure}{0.92\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/presentation/06_representation_and_depth_effect.png}
+    \caption{Effect of depth source and representation.}
+  \end{subfigure}
+  \vspace{8pt}
+  \begin{subfigure}{0.92\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/presentation/07_accuracy_by_question_template.png}
+    \caption{Accuracy breakdown by question template.}
+  \end{subfigure}
+  \caption{Depth representation comparison (visual colormap vs.\ compact metric prompt) and per-template VQA breakdown.}
+  \label{fig:vqa-templates}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \begin{subfigure}{0.94\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/presentation/08_accuracy_vs_latency_pareto.png}
+    \caption{5-cell mean accuracy vs.\ latency Pareto frontier.}
+    \label{fig:vqa-pareto}
+  \end{subfigure}
+  \vspace{8pt}
+  \begin{subfigure}{0.96\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/presentation/05_tokens_and_cost_breakdown.png}
+    \caption{Token anatomy and API spend vs.\ accuracy (all $553$ cloud calls / $680$ matched on-device calls).}
+  \end{subfigure}
+  \caption{Latency, token composition, and API cost efficiency across on-device and cloud models.}
+  \label{fig:vqa-cost}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \begin{subfigure}{0.82\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/report/plots/pareto_accuracy_vs_peak_ram.png}
+    \caption{On-device \texttt{SmolVLM2-500M} peak RAM vs.\ accuracy.}
+    \label{fig:vqa-ram}
+  \end{subfigure}
+  \vspace{8pt}
+  \begin{subfigure}{0.94\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{vqa_benchmark/report/plots/track_b_vs_track_a_correlation.png}
+    \caption{Upstream depth RMSE/MAE vs.\ downstream VQA score.}
+    \label{fig:correlation}
+  \end{subfigure}
+  \caption{On-device memory Pareto frontier (top) and upstream depth error correlation with downstream VQA performance (bottom).}
+\end{figure}
+
+% ============================================================================
+\section{Demo and Prototype Description}
+\label{sec:demo}
+% ============================================================================
+
+The interactive prototype (\texttt{FocusFusionCapture}) runs natively on an iPhone~13~Pro and lets a user go from raw camera sweep to depth reconstruction and on-device VLM question answering entirely offline:
+\begin{enumerate}
+  \item \textbf{Live Capture HUD (\texttt{ContentView}):} Shows the camera preview, AE/AWB lock state, live LiDAR coverage percentage badge (warning below $15\%$), configurable focal-sweep frame count and diopter bounds (\texttt{SweepSettingsSheet}), active calibration indicator, and a one-tap sweep capture trigger.
+  \item \textbf{Guided Focus Calibration (\texttt{FocusCalibrationView}):} Walks through Near ($0.75\text{--}1.0$\,m), Mid ($1.2\text{--}2.0$\,m), and Far ($2.5\text{--}4.5$\,m) textured captures, fits both affine and quadratic $1/d$ curves on-device, previews candidate depth maps side by side against the baseline LUT, and activates or exports \texttt{calibration\_lut.json}.
+  \item \textbf{Depth Inspection and Confidence Overlay (\texttt{DepthComparisonView}):} Provides \emph{Overlay} mode with independent DfF/LiDAR opacity sliders and a confidence-threshold mask powered by \texttt{dff\_confidence.bin} (Figure~\ref{fig:app-screenshots}(a,c)), plus \emph{Side by Side} mode displaying live LiDAR comparison metrics, latency, and RAM footprint (Figure~\ref{fig:app-screenshots}(b)).
+  \item \textbf{Saved Bundles, SoM Annotation, and On-Device VQA:} Using \texttt{BundleListView}, \texttt{SoMAnnotationView}, and \texttt{VQAEvaluationView}, the user can browse/share bundles, batch-rerun DfF or VQA, place numbered SoM markers, preview formatted inputs, and stream 4-bit MLX answers with live TTFT, tok/s, memory, and thermal readouts. As illustrated in Figure~\ref{fig:app-screenshots}(d), the preview makes small-model failures immediately transparent---in that outdoor \texttt{visual\_colormap} run, \texttt{SmolVLM2} actually swapped markers $[1]$ (far building courtyard) and $[2]$ (near bushes).
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[t]{0.23\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=5.6cm,keepaspectratio]{screenshots/01_overlay_whiteboard.png}
+    \caption{Overlay mode (flat whiteboard scene).}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[t]{0.23\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=5.6cm,keepaspectratio]{screenshots/02_side_by_side_brick_lidar_dropout.png}
+    \caption{Side-by-side (\texttt{3bcac2}, LiDAR blackout).}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[t]{0.23\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=5.6cm,keepaspectratio]{screenshots/03_overlay_window.png}
+    \caption{Overlay mode (\texttt{f9a7d7}, window scene).}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[t]{0.23\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=5.6cm,keepaspectratio]{screenshots/04_vqa_visual_colormap.jpeg}
+    \caption{VQA preview \& output (colormap).}
+  \end{subfigure}
+  \caption{Screenshots from the \texttt{FocusFusionCapture} iOS prototype on iPhone~13~Pro: (a) flat whiteboard/pillar scene captured in \emph{Overlay} mode with both sliders at $0\%$ opacity (showing the RGB framing and depth-range colorbar for a low-texture indoor wall where LiDAR outperforms DfF); (b) close-range laptop/brick-wall capture (\texttt{scene\_20261206\_200949\_3bcac2}) captured with an earlier \texttt{affine\_inv\_depth} LUT, showing near-total LiDAR dropout ($39{,}675$ valid projected pixels) plus on-device latency ($2070.3$\,ms) and RAM cards (top notification banner cropped); (c) coffee-shop window scene (\texttt{scene\_20261206\_184639\_f9a7d7}) in \emph{Overlay} mode at $0\%$ slider opacity (see Figure~\ref{fig:depth-qual}(b) for the corresponding rendered depth maps); and (d) \texttt{VQAEvaluationView} showing a formatted DfF \texttt{visual\_colormap} input and a real on-device misread where $[1]$ and $[2]$ were swapped.}
+  \label{fig:app-screenshots}
+\end{figure}
+
+% ============================================================================
+\section{Limitations and Future Work}
+\label{sec:limitations}
+% ============================================================================
+
+Building and benchmarking FocusFusion end-to-end surfaced several honest limitations and clear directions for follow-up work:
+\begin{itemize}
+  \item \textbf{LiDAR as Ground Truth Is Questionable:} Across my SoM annotations, $31.9\%$ ($44$ of $138$) of markers had \texttt{null} LiDAR depth due to minimum range ($\sim 0.70$\,m), specular drop-outs, glass, or FOV margins. Using LiDAR as ground truth both hides DfF's advantage on near-field/window scenes and makes LiDAR look better than it really is in VQA ablations.
+  \item \textbf{More Rigorous Data Filtration and Manual Evaluation:} The current benchmark relies on automated LiDAR patch screening ($92$ non-rejected markers remain \texttt{pending} manual verification). I already drafted a follow-up design specification (\texttt{lidar-dff-fusion-and-manual-eval}) to record physical tape/laser measurements (\texttt{manual\_depth\_m}) on SoM markers with slant-to-planar-$Z$ conversion so DfF, LiDAR, fused depth, and VLM outputs can all be scored non-circularly.
+  \item \textbf{Classical DfF Optical Limits and CPU Bottleneck:} Textureless regions (blank walls), motion blur, low light, and the infinite focal distance problem (far-field focus curves flatten rapidly past $\sim 3$\,m) degrade classical DfF ($\text{AbsRel}_{\text{med}} = 0.484$ low-texture vs.\ $0.289$ textured). On-device, CPU focal-stack registration consumes $91\%$ of total latency ($1937.8$\,ms of $2127.1$\,ms); offloading Lucas--Kanade alignment to Metal compute shaders or optical-flow hardware could slash capture-to-depth time.
+  \item \textbf{Hardware Age, Thermals, and Energy Metering:} Running on a 2021 iPhone~13~Pro meant $95.9\%$ ($659/687$) of sequential \texttt{SmolVLM2-500M} runs ($680$ matched + $7$ unmatched legacy/cancelled) hit \texttt{serious} thermal state, and newer phones could bring major accuracy and latency improvements (especially for larger presets like \texttt{FastVLM-1.5B} and \texttt{SmolVLM2-2.2B}). Direct Watt/Joule power profiling via Xcode Energy Gauge remains future work.
+  \item \textbf{Sensor Fusion, Learned DfF, and Platform APIs:} Beyond passive-only DfF, the most promising next steps are (1) confidence-aware LiDAR + DfF sensor fusion (\texttt{fused\_depth.bin}) that anchors to high-confidence LiDAR and fills blind spots with RGB-guided DfF residuals; (2) evaluating \textbf{ARKit} (Apple's built-in sensor fusion, including drift reduction with IMU dead reckoning and SLAM); (3) benchmarking learned DfF models (DFV~\cite{yang2022dfv}, AiF-DepthNet~\cite{wang2021aifdepthnet}) on CoreML/ANE; and (4) evaluating \textbf{decision models}---specifically typed, non-generative ``System One'' routers such as Jev~\cite{typesafe2026jev}, which return schema-locked probabilities and calibrated confidence scores rather than free-form prose---to route queries dynamically between cheap on-device sensing/inference and frontier cloud models.
+\end{itemize}
+
+% ============================================================================
+\section{Contribution of Team Member (Solo Project)}
+\label{sec:contributions}
+% ============================================================================
+
+This was a solo project completed entirely by Sithindu Sirisooriya, with project-scope feedback from Professor Yi Ding. Table~\ref{tab:contributions} summarizes end-to-end ownership across hardware capture, mobile engineering, benchmarking, analysis, and writing.
+
+\begin{table}[htbp]
+\centering
+\caption{Summary of author contributions (solo project).}
+\label{tab:contributions}
+\small
+\begin{tabular}{p{0.28\textwidth}p{0.66\textwidth}}
+\toprule
+\textbf{Author} & \textbf{Key Responsibilities and Deliverables} \\
+\midrule
+Sithindu Sirisooriya & Sole contributor: iOS capture pipeline (\texttt{FocusFusionCapture}), Metal DfF shaders \& $1/d$ calibration, on-device MLX-Swift VLM runner, 39-scene capture collection (34 valid) \& SoM QA pipeline, Python Depth \& 3D and Spatial VQA benchmarks, Pareto/correlation analysis, presentation, and final report. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section*{AI Use Statement}
+\label{sec:ai-use}
+% ============================================================================
+
+AI coding assistants were used during software development to help write code and tests, check factual consistency, and organize the LaTeX report. I am responsible for all experimental designs, hardware captures, calibrations, results, and final edits. Although I used AI to help plan and draft parts of this report, I wrote and heavily edited it with natural intelligence (NI) and non-super ordinary intelligence (OI) so the explanations stay dense, clear, and honest (so you don't have to read too much fluff). Cloud and on-device Vision-Language Models (VLMs) were also evaluated directly as experimental subjects within the Spatial Reasoning Benchmark.
+
+\clearpage
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

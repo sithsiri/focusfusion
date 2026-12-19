@@ -1,0 +1,80 @@
+{
+  "breathing_prior" : {
+    "intercept" : 1.059144377708435,
+    "slope" : -0.07702545076608658
+  },
+  "camera_position" : "back_wide",
+  "coefficients" : {
+    "a" : -1.5046553181515183,
+    "b" : 4.9253900021173616,
+    "c" : -4.687409771631371
+  },
+  "created_at_iso8601" : "2026-12-06T23:57:49.553Z",
+  "device_model" : "iPhone 13 Pro",
+  "domain" : {
+    "max_depth_m" : 5,
+    "max_diopter" : 4,
+    "min_depth_m" : 0.25,
+    "min_diopter" : 0.2,
+    "u_max" : 1,
+    "u_min" : 0
+  },
+  "filter_mode" : "guided",
+  "fit_diagnostics" : {
+    "abs_rel" : 0.18107999943230818,
+    "diopter_coverage_max" : 4,
+    "diopter_coverage_min" : 0.2,
+    "far_count" : 137770,
+    "huber_affine" : {
+      "a" : -12.31478425249085,
+      "abs_rel" : 0.23522939827319922,
+      "b" : 10.603201533651177,
+      "r2_diopter" : 0.5985337051359456,
+      "rmse_diopter" : 0.1445664385999216,
+      "rmse_meters" : 0.7059266235388694
+    },
+    "is_monotonic" : true,
+    "method" : "ridge_quadratic",
+    "mid_count" : 506939,
+    "near_count" : 0,
+    "quadratic_comparison" : {
+      "a" : -1.5046553181515183,
+      "abs_rel" : 0.18107999943230818,
+      "b" : 4.9253900021173616,
+      "c" : -4.687409771631371,
+      "r2_diopter" : 0.690274339506962,
+      "rmse_diopter" : 0.1269788914292868,
+      "rmse_meters" : 0.6358668618029578
+    },
+    "quadratic_monotonic_full_domain" : true,
+    "r2_diopter" : 0.690274339506962,
+    "ransac_affine" : {
+      "a" : -12.16836901211656,
+      "abs_rel" : 0.23332200920852283,
+      "b" : 10.481704465694884,
+      "r2_diopter" : 0.6047584570115089,
+      "rmse_diopter" : 0.14344130588309958,
+      "rmse_meters" : 0.7012936535684213
+    },
+    "rmse_diopter" : 0.1269788914292868,
+    "rmse_meters" : 0.6358668618029578,
+    "sample_count_balanced" : 8000,
+    "sample_count_filtered" : 7559,
+    "sample_count_raw" : 644709,
+    "scenes_used" : [
+      "scene_20261206_235704_015bc8",
+      "scene_20261206_235636_0a63fe",
+      "scene_20261206_235552_afe88d"
+    ],
+    "u_coverage_max" : 1,
+    "u_coverage_min" : 0
+  },
+  "focus_operator" : "modified_laplacian",
+  "machine_id" : "iPhone14,2",
+  "model_type" : "quadratic_inv_depth",
+  "schema_version" : "1.0",
+  "working_resolution" : [
+    480,
+    640
+  ]
+}

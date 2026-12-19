@@ -1,0 +1,45 @@
+{
+  "calibration_source" : "user_override",
+  "fallback_frame_count" : 0,
+  "latency_ms" : 2222.076375,
+  "lidar_metrics" : {
+    "abs_rel" : 0.456622,
+    "delta1" : 0.05010712,
+    "dff_median_meters" : 0.64667827,
+    "lidar_median_meters" : 1.0039215,
+    "mae_meters" : 0.56091434,
+    "rmse_meters" : 0.6342173,
+    "scene_id" : "scene_20261206_200949_3bcac2",
+    "valid_pixel_count" : 39675
+  },
+  "lut_fingerprint" : {
+    "coefficients" : {
+      "a" : -1.5046553181515183,
+      "b" : 4.9253900021173616,
+      "c" : -4.687409771631371
+    },
+    "created_at_iso8601" : "2026-12-06T23:57:49.553Z",
+    "filter_mode" : "guided",
+    "focus_operator" : "modified_laplacian",
+    "model_type" : "quadratic_inv_depth",
+    "working_resolution" : [
+      480,
+      640
+    ]
+  },
+  "median_confidence" : 0.11411219,
+  "memory_snapshot" : {
+    "peak_during_dff_bytes" : 188467280,
+    "post_teardown_bytes" : 188467280,
+    "pre_pipeline_bytes" : 96667752
+  },
+  "metal_compute_ms" : 147.464458,
+  "output_height" : 1560,
+  "output_width" : 1170,
+  "registration_ms" : 2060.531375,
+  "scene_id" : "scene_20261206_200949_3bcac2",
+  "schema_version" : "1.0",
+  "timestamp_iso8601" : "2026-12-07T00:00:04.983Z",
+  "working_height" : 640,
+  "working_width" : 480
+}

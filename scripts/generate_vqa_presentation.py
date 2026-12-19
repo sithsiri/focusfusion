@@ -944,18 +944,18 @@ def plot_accuracy_vs_latency_pareto(
     fig, ax = plt.subplots(figsize=(13.5, 6.6))
 
     offsets = {
-        "SmolVLM2-500M (iPhone 13 Pro)": (10, -4),
+        "SmolVLM2-500M (iPhone 13 Pro)": (12, -6),
         "GLM 5.3 Flash": (10, 12),
-        "DeepSeek V4.1 Flash": (10, -6),
-        "Claude Sonnet 5.5": (-95, 6),
-        "GPT-6.2 Sol": (-35, 16),
-        "GPT-6 Luna": (10, -8),
-        "Kimi K3.1 Pro": (10, -6),
-        "Gemini 4 Hydrogen": (10, -18),
-        "Hy4 Flash": (10, -6),
-        "Claude Opus 5.5": (-10, 16),
-        "GPT-6.1 Terra": (10, -6),
-        "Gemini 4 Neon": (-75, -18),
+        "DeepSeek V4.1 Flash": (12, -6),
+        "Claude Sonnet 5.5": (-108, -10),
+        "GPT-6.2 Sol": (-72, 18),
+        "GPT-6 Luna": (12, -10),
+        "Kimi K3.1 Pro": (12, -8),
+        "Gemini 4 Hydrogen": (10, -32),
+        "Hy4 Flash": (12, -8),
+        "Claude Opus 5.5": (-32, 22),
+        "GPT-6.1 Terra": (12, -8),
+        "Gemini 4 Neon": (-76, -34),
     }
 
     for s in summaries:
@@ -973,7 +973,9 @@ def plot_accuracy_vs_latency_pareto(
             fontsize=8.3,
             color=ONDEVICE_DARK if s["is_ondevice"] else "#1E293B",
             fontweight="bold" if s["is_ondevice"] else "normal",
-            arrowprops=dict(arrowstyle="-", color="#94A3B8", lw=0.7, shrinkA=0, shrinkB=4),
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="none", alpha=0.82),
+            arrowprops=dict(arrowstyle="-", color="#94A3B8", lw=0.8, shrinkA=0, shrinkB=5),
+            zorder=5,
         )
 
     pts = sorted([((s["latency_ms_mean"] or 0.0) / 1000.0, float(s["mean_acc_shared5"] or 0.0) * 100.0) for s in summaries], key=lambda t: (t[0], -t[1]))
