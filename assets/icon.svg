@@ -1,4 +1,94 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0891b2"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">F</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2D142C"/>
+      <stop offset="44%" stop-color="#6D1E32"/>
+      <stop offset="76%" stop-color="#B8431C"/>
+      <stop offset="100%" stop-color="#52161E"/>
+    </linearGradient>
+    <radialGradient id="top-glow" cx="50%" cy="16%" r="52%">
+      <stop offset="0%" stop-color="#F43F5E" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2D142C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="focal-ambient" cx="50%" cy="66%" r="50%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.48"/>
+      <stop offset="48%" stop-color="#EA580C" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#52161E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDA4AF" stop-opacity="0.24"/>
+      <stop offset="46%" stop-color="#FB923C" stop-opacity="0.44"/>
+      <stop offset="84%" stop-color="#FDE047" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#FFFBEB" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="ray" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FECDD3" stop-opacity="0.80"/>
+      <stop offset="56%" stop-color="#FDBA74" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF1F2" stop-opacity="0.98"/>
+      <stop offset="52%" stop-color="#FDBA74" stop-opacity="0.80"/>
+      <stop offset="100%" stop-color="#E11D48" stop-opacity="0.60"/>
+    </linearGradient>
+    <radialGradient id="spot" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="28%" stop-color="#FEF08A" stop-opacity="0.90"/>
+      <stop offset="62%" stop-color="#F97316" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#F97316" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ruler-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2E1019" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#190810" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="ruler-rim" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FDBA74" stop-opacity="0.78"/>
+      <stop offset="50%" stop-color="#FFFBEB" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FDBA74" stop-opacity="0.78"/>
+    </linearGradient>
+    <clipPath id="cone-clip">
+      <polygon points="56,60 200,60 128,162"/>
+    </clipPath>
+  </defs>
+
+  <!-- Rounded tile background -->
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#top-glow)"/>
+  <rect width="256" height="256" rx="56" fill="url(#focal-ambient)"/>
+
+  <!-- Converging light cone -->
+  <polygon points="56,60 200,60 128,162" fill="url(#cone)"/>
+
+  <!-- Focal-stack depth planes clipped to cone -->
+  <g clip-path="url(#cone-clip)">
+    <line x1="40" y1="88" x2="216" y2="88" stroke="#FFE4E6" stroke-opacity="0.36" stroke-width="2.6"/>
+    <line x1="40" y1="114" x2="216" y2="114" stroke="#FDE68A" stroke-opacity="0.54" stroke-width="3"/>
+    <line x1="40" y1="138" x2="216" y2="138" stroke="#FFFBEB" stroke-opacity="0.68" stroke-width="3.2"/>
+  </g>
+
+  <!-- Outer light rays -->
+  <line x1="56" y1="60" x2="128" y2="162" stroke="url(#ray)" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="200" y1="60" x2="128" y2="162" stroke="url(#ray)" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Convex optical lens element -->
+  <path d="M52,58 Q128,30 204,58 Q128,78 52,58 Z" fill="url(#lens)" stroke="#FFFBEB" stroke-width="2.8" stroke-linejoin="round"/>
+  <path d="M78,52 Q128,39 178,52" fill="none" stroke="#FFFFFF" stroke-opacity="0.78" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Sharp focal point kissing the ruler top -->
+  <circle cx="128" cy="162" r="24" fill="url(#spot)"/>
+  <circle cx="128" cy="162" r="6.5" fill="#FFFFFF"/>
+
+  <!-- Metric ruler -->
+  <rect x="36" y="170" width="184" height="40" rx="10" fill="url(#ruler-bg)" stroke="url(#ruler-rim)" stroke-width="4.4"/>
+  <g stroke-linecap="round">
+    <line x1="58" y1="172" x2="58" y2="192" stroke="#FEF3C7" stroke-width="5"/>
+    <line x1="75.5" y1="172" x2="75.5" y2="184" stroke="#FDE68A" stroke-opacity="0.82" stroke-width="4"/>
+    <line x1="93" y1="172" x2="93" y2="192" stroke="#FEF3C7" stroke-width="5"/>
+    <line x1="110.5" y1="172" x2="110.5" y2="184" stroke="#FDE68A" stroke-opacity="0.82" stroke-width="4"/>
+    <line x1="128" y1="172" x2="128" y2="199" stroke="#FBBF24" stroke-width="6"/>
+    <line x1="145.5" y1="172" x2="145.5" y2="184" stroke="#FDE68A" stroke-opacity="0.82" stroke-width="4"/>
+    <line x1="163" y1="172" x2="163" y2="192" stroke="#FEF3C7" stroke-width="5"/>
+    <line x1="180.5" y1="172" x2="180.5" y2="184" stroke="#FDE68A" stroke-opacity="0.82" stroke-width="4"/>
+    <line x1="198" y1="172" x2="198" y2="192" stroke="#FEF3C7" stroke-width="5"/>
+  </g>
 </svg>

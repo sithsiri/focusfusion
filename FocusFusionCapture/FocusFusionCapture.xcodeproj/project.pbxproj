@@ -44,6 +44,7 @@
 		A10000350000000000000001 /* DffRunMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000360000000000000001 /* DffRunMetadataStore.swift */; };
 		A10000360000000000000001 /* FocusRendering.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000370000000000000001 /* FocusRendering.swift */; };
 		A10000370000000000000001 /* FocusRenderingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000380000000000000001 /* FocusRenderingView.swift */; };
+		A10000380000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000390000000000000001 /* Assets.xcassets */; };
 		A20000040000000000000001 /* OnDeviceVLMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* OnDeviceVLMTests.swift */; };
 		A20000010000000000000001 /* FocusFusionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* FocusFusionCaptureTests.swift */; };
 		A20000020000000000000001 /* DffPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000020000000000000001 /* DffPipelineTests.swift */; };
@@ -105,6 +106,7 @@
 		B10000360000000000000001 /* DffRunMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DffRunMetadataStore.swift; sourceTree = "<group>"; };
 		B10000370000000000000001 /* FocusRendering.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusRendering.swift; sourceTree = "<group>"; };
 		B10000380000000000000001 /* FocusRenderingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusRenderingView.swift; sourceTree = "<group>"; };
+		B10000390000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B20000040000000000000001 /* OnDeviceVLMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceVLMTests.swift; sourceTree = "<group>"; };
 		B20000000000000000000001 /* FocusFusionCaptureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FocusFusionCaptureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* FocusFusionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusFusionCaptureTests.swift; sourceTree = "<group>"; };
@@ -148,6 +150,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000120000000000000001 /* Info.plist */,
+				B10000390000000000000001 /* Assets.xcassets */,
 				B10000010000000000000001 /* FocusFusionCaptureApp.swift */,
 				G10000020000000000000001 /* Models */,
 				G10000030000000000000001 /* Capture */,
@@ -352,6 +355,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000190000000000000001 /* calibration_lut.json in Resources */,
+				A10000380000000000000001 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -475,6 +479,7 @@
 		K10000010000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = X9JBCL5SF3;
@@ -497,6 +502,7 @@
 		K10000020000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = X9JBCL5SF3;

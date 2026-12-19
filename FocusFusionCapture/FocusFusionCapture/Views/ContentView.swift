@@ -125,9 +125,16 @@ struct ContentView: View {
     private var hudPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("FocusFusion Spike")
-                    .font(.headline)
-                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Image("FocusFusionMark")
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
+                    Text("FocusFusion Spike")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
                 Spacer()
                 Button {
                     showCalibrationSheet = true
